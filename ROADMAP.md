@@ -59,14 +59,14 @@ The details that make close-ups hold up.
 - [x] **A wet, fleshy seal** between the eyeball and the steel bezel, like the inspiration image
 - [x] **Better lids:** more natural lash curl and clumping, and a moist edge along the lid rim
 
-## 🤝 Phase 3: Social gaze
+## 🤝 Phase 3: Social gaze ✅ (shipped Dec 2026)
 
 Making the eye contact feel human.
 
-- [ ] **Eye-to-eye contact.** It looks at your eyes, not just your head, and flicks between them like people do.
-- [ ] **Natural breaks in eye contact.** It glances away and comes back, more often when it's shy or calm and less when it's curious.
-- [ ] **It follows your hands.** Quick glances toward hands that move or wave (pose tracking already finds the hands).
-- [ ] **Several people.** It glances between everyone in view, favoring whoever moved last or came closest.
+- [x] **Eye-to-eye contact.** It looks at your eyes, not just your head, and flicks between them like people do.
+- [x] **Natural breaks in eye contact.** It glances away and comes back, more often when it's shy or calm and less when it's curious.
+- [x] **It follows your hands.** Quick glances toward hands that move or wave (pose tracking already finds the hands).
+- [x] **Several people.** It glances between everyone in view, favoring whoever moved last or came closest.
 
 ## 🎧 Phase 4: Personal and sensory
 

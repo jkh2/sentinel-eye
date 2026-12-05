@@ -746,7 +746,7 @@ function computeWant(t) {
   let mode = state.gazeMode;
   if (track.on) mode = track.kind ? 'track' : 'wander';
   else if (mode === 'follow' && t - state.lastPointerMove > 5) mode = 'wander';
-  if (mode === 'track') lookAtPoint(track.world);
+  if (mode === 'track') lookAtPoint(track.kind === 'person' ? socialTarget(t) : track.world);
   else if (mode === 'follow') { ray.setFromCamera(state.pointer, camera); if (ray.ray.intersectPlane(plane, tmp)) lookAtPoint(tmp); }
   else if (mode === 'you') lookAtPoint(camera.position);
   else {
@@ -762,7 +762,7 @@ function computeWant(t) {
   if (t < emo.dartsUntil) {                                                                       // startled / waking: quick looks around
     if (t > emo.dartAt) { emo.dartDir.set(rand(-0.75, 0.75), rand(-0.45, 0.45), 1).normalize(); emo.dartAt = t + rand(0.12, 0.28); }
     want.copy(emo.dartDir);
-  } else if (emo.cur === 'curious' || emo.cur === 'calm') {
+  } else if ((emo.cur === 'curious' || emo.cur === 'calm') && !(track.on && track.kind === 'person')) {
     // locked on someone: watch intently; only a rare, brief break of eye contact when calm
     const locked = isLocked(t);
     if (t > emo.glanceAt) {
@@ -778,8 +778,9 @@ function computeWant(t) {
 function updateGaze(t, dt) {
   computeWant(t);
   const err = gaze.angleTo(want);
-  const locked = isLocked(t);
-  if (!saccade && err > THREE.MathUtils.degToRad(locked ? 7 : 2.5)) {
+  const locked = isLocked(t), fsac = social.forceSacc;
+  if (!saccade) social.forceSacc = false;
+  if (!saccade && (err > THREE.MathUtils.degToRad(locked ? 7 : 2.5) || (fsac && err > THREE.MathUtils.degToRad(0.6)))) {
     saccade = { start: t + (emo.cur === 'startled' ? rand(0.04, 0.08) : rand(0.1, 0.18)), from: gaze.clone(), to: want.clone(), dur: 0.025 + err * 0.12, big: err > 0.09 };
   }
   if (saccade && saccade.big && t >= saccade.start && t - lastSaccRipple > 0.22 && emo.cur !== 'asleep') {   // fire a pulse the way it looked
@@ -945,7 +946,51 @@ const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmar
 const track = { on: false, kind: null, world: new THREE.Vector3(0, 0, 10), head: new THREE.Vector3(0, 0, 0.65), win: false,
   video: null, vtrack: null, pose: null, lastDet: 0, lastSeen: -10, prevGray: null, small: null,
   useRoom: true, light: 0.55, lightReady: false, base: null, expo0: null,
-  refl: true, vtex: null, persons: 0, motionAvg: 0, lastPerson: -99, upCount: 0, downT: null };
+  refl: true, vtex: null, persons: 0, motionAvg: 0, lastPerson: -99, upCount: 0, downT: null, people: [], primary: null, nextId: 0 };
+// Social gaze: where on the person to look, and when to look away
+const social = { sub: 'L', subUntil: 0, glance: null, glanceUntil: 0, nextBreak: 7, nextOther: 4, hand: null, waveT: 0, lastWaveAck: -99, handCool: 0, forceSacc: false };
+const sOut = new THREE.Vector3(), sv1 = new THREE.Vector3(), sv2 = new THREE.Vector3();
+function imgToWorld(nx, ny, D, out) {        // camera-image point at distance D → world point in front of the screen
+  const vw = track.video?.videoWidth || 640, vh = track.video?.videoHeight || 480;
+  const screenH = innerHeight * CSS_PX_M, s = viewHeight() / screenH;
+  return out.set((0.5 - nx) * D * TAN * s, ((0.5 - ny) * D * TAN * (vh / vw) + screenH / 2 + 0.01) * s, D * s);
+}
+function socialTarget(t) {
+  const P = track.primary;
+  if (!P || t - track.lastPerson > 0.3) return track.world;
+  const off = pt => pt ? imgToWorld(pt.x, pt.y, P.D, sv1).sub(imgToWorld(P.nx, P.ny, P.D, sv2)) : sv1.set(0, 0, 0);
+  const g = social.glance;
+  if (g && t < social.glanceUntil) {
+    if (g.type === 'hand' && social.hand) return sOut.copy(track.world).add(off(social.hand));
+    if (g.type === 'other') { const o = track.people.find(q => q.id === g.id); if (o) return imgToWorld(o.eyeL && o.eyeR ? (o.eyeL.x + o.eyeR.x) / 2 : o.nx, o.eyeL ? o.eyeL.y : o.ny, o.D, sOut); }
+    if (g.type === 'away') return sOut.copy(eyeCenter).addScaledVector(g.dir, 12);
+  }
+  if (g) { social.glance = null; social.forceSacc = true; }            // and back to you
+  const sus = emo.cur === 'suspicious', calm = emo.cur === 'calm';
+  if (social.hand && t - social.hand.t < 0.15 && t > social.handCool && !sus) {
+    social.glance = { type: 'hand' }; social.glanceUntil = t + rand(0.35, 0.6); social.handCool = t + rand(0.9, 1.6); social.forceSacc = true;
+    return sOut.copy(track.world).add(off(social.hand));
+  }
+  if (track.people.length > 1 && t > social.nextOther && !sus) {      // someone else in the room gets a look
+    social.nextOther = t + rand(5, 10);
+    const o = track.people.filter(q => q.id !== P.id).sort((a, b) => (b.energy + b.size * 2) - (a.energy + a.size * 2))[0];
+    if (o) { social.glance = { type: 'other', id: o.id }; social.glanceUntil = t + rand(0.7, 1.4); social.forceSacc = true; return socialTarget(t); }
+  }
+  if (t > social.nextBreak) {                                          // natural break in eye contact
+    social.nextBreak = t + (calm ? rand(6, 12) : emo.cur === 'curious' ? rand(14, 24) : rand(10, 18));
+    if (!sus && emo.cur !== 'startled') {
+      social.glance = { type: 'away', dir: new THREE.Vector3(rand(-0.5, 0.5), rand(-0.35, 0.15), 1).normalize() };
+      social.glanceUntil = t + rand(0.25, 0.5); social.forceSacc = true;
+      return sOut.copy(eyeCenter).addScaledVector(social.glance.dir, 12);
+    }
+  }
+  if (t > social.subUntil) {                                           // eye to eye, now and then the mouth
+    social.sub = P.mouth && calm && Math.random() < 0.15 ? 'M' : social.sub === 'L' ? 'R' : 'L';
+    social.subUntil = t + (social.sub === 'M' ? rand(0.3, 0.5) : rand(0.5, 1.8)); social.forceSacc = true;
+  }
+  const pt = social.sub === 'M' ? P.mouth : social.sub === 'L' ? P.eyeL : P.eyeR;
+  return sOut.copy(track.world).add(off(pt));
+}
 try { track.refl = localStorage.getItem('sentinelEyeRefl') !== 'off'; } catch {}
 const TAN = 2 * Math.tan(THREE.MathUtils.degToRad(62) / 2), CSS_PX_M = 0.0254 / 100;
 // One Euro filter: heavy smoothing when still (kills tracker jitter), light smoothing when moving (stays responsive)
@@ -1045,7 +1090,7 @@ function updateTracking(t) {
     const cnt = (res.landmarks || []).length;
     if (cnt > track.persons) { if (++track.upCount >= 5) { emo.newcomer = true; track.persons = cnt; track.upCount = 0; } }
     else { track.upCount = 0; if (cnt < track.persons) { track.downT ??= t; if (t - track.downT > 1.5) { track.persons = cnt; track.downT = null; } } else track.downT = null; }
-    let best = 0;
+    const people = [];
     for (const lm of res.landmarks || []) {
       const vis = i => (lm[i].visibility ?? 1) > 0.5, dist = (a, b) => Math.hypot(lm[a].x - lm[b].x, (lm[a].y - lm[b].y) * ar);
       let D = null, size = 0;
@@ -1053,8 +1098,26 @@ function updateTracking(t) {
       if (vis(11) && vis(12)) { const sw = dist(11, 12), Ds = 0.36 / (sw * TAN); D = D ? (D + Ds) / 2 : Ds; size = Math.max(size, sw); }   // shoulders ≈ 36 cm
       if (!D) continue;
       const hx = vis(0) ? lm[0].x : (lm[7].x + lm[8].x) / 2, hy = vis(0) ? lm[0].y : (lm[7].y + lm[8].y) / 2;
-      if (size > best) { best = size; found = { nx: hx, ny: hy, D: clamp01(D, 0.25, 6) }; }
+      const pt = i => vis(i) ? { x: lm[i].x, y: lm[i].y } : null;
+      people.push({ nx: hx, ny: hy, D: clamp01(D, 0.25, 6), size, eyeL: pt(2), eyeR: pt(5),
+        mouth: vis(9) && vis(10) ? { x: (lm[9].x + lm[10].x) / 2, y: (lm[9].y + lm[10].y) / 2 } : null,
+        wrists: [pt(15), pt(16)], shoulderY: vis(11) && vis(12) ? (lm[11].y + lm[12].y) / 2 : null, energy: 0, handSpeed: [0, 0] });
     }
+    // follow each person from frame to frame: identity, how much they move, how fast their hands move
+    const dtDet = clamp01((now - (track.lastDetPeople ?? now)) / 1000, 0.03, 0.5); track.lastDetPeople = now;
+    for (const p of people) {
+      let q = null, bd = 0.18;
+      for (const o of track.people) { const d = Math.hypot(p.nx - o.nx, p.ny - o.ny); if (d < bd) { bd = d; q = o; } }
+      if (!q) { p.id = ++track.nextId; continue; }
+      p.id = q.id; p.energy = q.energy * 0.85 + Math.min(bd / dtDet, 2) * 0.15;
+      const hdx = p.nx - q.nx, hdy = p.ny - q.ny;                       // hand motion relative to the body
+      p.handSpeed = [0, 1].map(k => p.wrists[k] && q.wrists[k] ? Math.hypot(p.wrists[k].x - q.wrists[k].x - hdx, p.wrists[k].y - q.wrists[k].y - hdy) / dtDet : 0);
+    }
+    track.people = people;
+    let bestS = -1;                                                      // who it watches: closest and most active, and it sticks with them
+    for (const p of people) { const sc = p.size * 4 + Math.min(p.energy, 1.5) * 0.8 + (track.primary && p.id === track.primary.id ? 0.35 : 0); if (sc > bestS) { bestS = sc; found = p; } }
+    if (found && track.primary && found.id !== track.primary.id) { fx.reset(); fy.reset(); fz.reset(); social.forceSacc = true; }
+    track.primary = found;
   }
   if (found) {
     if (t - track.lastPerson > 2.5 && emo.cur !== 'asleep' && emo.cur !== 'drowsy') { emo.newcomer = true; triggerBlink(t, 0.08); doubleBlink = true; }   // "there you are"
@@ -1064,7 +1127,16 @@ function updateTracking(t) {
     if (sp > 0.55) track.wasMoving = true;
     else if (track.wasMoving && sp < 0.12) { track.wasMoving = false; if (Math.random() < 0.55) triggerBlink(t, 0.12); }   // you stop: a settling blink
     state.nearness = clamp01((0.6 - found.D) / 0.4);
-    $('camStatus').textContent = `person · ${found.D.toFixed(1)} m`;
+    const hk = found.handSpeed[0] >= found.handSpeed[1] ? 0 : 1, hs = found.handSpeed[hk], w = found.wrists[hk];
+    if (hs > 0.9 && w) {                                                 // a moving hand catches its eye
+      social.hand = { x: w.x, y: w.y, t };
+      if (found.shoulderY != null && w.y < found.shoulderY) social.waveT += 0.055;   // hand up and moving: a wave
+    } else social.waveT = Math.max(0, social.waveT - 0.03);
+    if (social.waveT > 1.0 && t - social.lastWaveAck > 8) {              // it waves back, in its way
+      social.lastWaveAck = t; social.waveT = 0; triggerBlink(t, 0.1); doubleBlink = true; emo.interest = 0.07;
+      emitRipple(0, 0, 1, 0, 0, 1.2, v0c.set('#5fe3ff'), 4.5); if (emo.cur === 'calm') emo.newcomer = true;
+    }
+    $('camStatus').textContent = `${track.people.length > 1 ? track.people.length + ' people · ' : 'person · '}${found.D.toFixed(1)} m${social.waveT > 0.4 ? ' · wave' : ''}`;
     prev.fillStyle = '#5fe3ff'; prev.beginPath(); prev.arc((1 - found.nx) * 96, found.ny * 72, 4, 0, 7); prev.fill();
   } else if (t - track.lastPerson < 1.5) {
     track.kind = 'person';                                               // brief dropout: keep watching where they were
@@ -1187,7 +1259,7 @@ renderer.setAnimationLoop(() => {
   if (track.win) updateWindowCamera(); else controls.update();
   pipeline.render();
 });
-window.__eye = { U, state, camera, renderer, track, triggerBlink, setLids, controls, scene, lidBase, MOOD_P, startTear, wob, uWet, getTear: () => tearState, emo, enterMood, emitRipple, reflTaps, uRefl, THREE };
+window.__eye = { U, state, camera, renderer, track, triggerBlink, setLids, controls, scene, lidBase, MOOD_P, startTear, wob, uWet, getTear: () => tearState, social, imgToWorld, emo, enterMood, emitRipple, reflTaps, uRefl, THREE };
 </script>
 </body>
 </html>

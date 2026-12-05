@@ -11,6 +11,7 @@ A photoreal, wet human eye set into a living circuit board. It's built with thre
 - **A living tear film.** It's glossiest right after a blink, then dulls and breaks up in patches the longer it goes without one. Stare it down, or hit it with the penlight, and a tear wells up and rolls over the bezel onto the board, leaving a wet trail that dries.
 - **Wet seal and lashes.** Pale, veined tissue joins the eyeball to the steel bezel, and the lids have curled, clumped lashes and a moist rim.
 - **Behaves like an eye.** Saccades with natural latency, smooth pursuit, microsaccades and tremor. Blinks at a natural rhythm, with occasional double blinks.
+- **Social gaze.** It looks you in the eyes, flicking between your left and right eye like people do, and now and then glances at your mouth. It breaks eye contact naturally (often when calm, never when suspicious), glances at your hand when it moves, and answers a wave with a double blink. With several people in the room it follows each one, watches the closest or most active, and glances at the others.
 - **Pupil light reflex.** About 200 ms latency, fast constriction and slow dilation, plus hippus (the small resting oscillation of the pupil). Tap or click for a penlight flash.
 - **Camera tracking (optional).** MediaPipe pose tracking follows the closest person anywhere in the room. It falls back to motion detection, then to wandering.
 - **Room light.** The camera doubles as a light meter. Dim the room and the pupil opens; shine a light at it and the pupil snaps down. The scene lighting follows your room too.
