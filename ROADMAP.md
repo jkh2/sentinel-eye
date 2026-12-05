@@ -32,6 +32,7 @@ Before adding more, confirm what we have works on real devices.
 The upgrades that make it feel aware. These come first because they change how the whole thing feels.
 
 - [ ] **Your reflection in its eye.** The webcam feed becomes a curved, blurred reflection on the wet cornea, so leaning in shows your face and room on the eye. It falls back to the studio reflection when the camera is off.
+  - An **on/off toggle** in the panel, so the reflection never has to be a distraction. The setting is remembered between visits, and the eye always looks complete with it off.
 - [ ] **Moods and a sleep cycle**, run by a small mood engine:
   - **Asleep:** nobody around for a while. Heavy lids drift shut, blinks slow, the LEDs breathe slowly and dim.
   - **Waking:** someone appears. The eye snaps open with a quick look around, and the pupil dilates with interest.
