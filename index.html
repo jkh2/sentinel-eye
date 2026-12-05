@@ -95,7 +95,7 @@ import * as THREE from 'three/webgpu';
 import {
   uniform, vec2, vec3, vec4, float, color, texture, attribute, positionLocal, positionWorld, normalLocal,
   cameraPosition, modelWorldMatrixInverse, normalize, refract, length, mix, smoothstep, clamp, exp, abs, pow,
-  max, min, sin, cos, select, pass, bumpMap, mx_noise_float, mx_fractal_noise_float, mx_worley_noise_float
+  max, min, sin, cos, select, pass, screenUV, bumpMap, mx_noise_float, mx_fractal_noise_float, mx_worley_noise_float
 } from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
@@ -337,7 +337,7 @@ const dRad = length(positionLocal.xy);
 const uPulseCol = uniform(new THREE.Color(0x3fe0ff));
 const pulse = pow(sin(dRad.mul(5.0).sub(uTime.mul(2.2)).add(mx_noise_float(vec3(positionLocal.xy.mul(0.6), uTime.mul(0.1))).mul(5.0))).mul(0.5).add(0.5), 18.0)
   .mul(smoothstep(KEEP_R, KEEP_R + 0.4, dRad)).mul(float(1).sub(smoothstep(4.5, 8.0, dRad)));
-let boardCol = color(0x080a09).mul(grime.mul(0.4).add(0.8));
+let boardCol = color(0x040504).mul(grime.mul(0.3).add(0.85));
 boardCol = mix(boardCol, color(0x8a4a1e), copper.mul(0.9));
 boardCol = mix(boardCol, color(0xbdb6a6), pad);
 boardCol = mix(boardCol, color(0x8e918a), silk.mul(0.75));
@@ -345,7 +345,8 @@ const boardMat = new THREE.MeshPhysicalNodeMaterial();
 boardMat.colorNode = boardCol;
 boardMat.metalnessNode = max(pad.mul(0.9), copper.mul(0.3));
 boardMat.roughnessNode = mix(mix(float(0.45), float(0.38), copper), float(0.32), pad).add(grime.mul(0.12));
-boardMat.clearcoat = 0.55; boardMat.clearcoatRoughness = 0.3;
+boardMat.clearcoatNode = mix(float(0.18), float(0.4), max(copper, pad)); boardMat.clearcoatRoughness = 0.35;
+boardMat.specularIntensityNode = mix(float(0.3), float(1.0), max(copper, pad));   // matte-ish solder mask, shiny metal
 boardMat.emissiveNode = uPulseCol.mul(copper.mul(pulse).mul(2.2));
 boardMat.normalNode = bumpMap(copper.add(pad.mul(0.6)).sub(silk.mul(0.2)), float(0.0025));
 const boardShape = new THREE.Shape();
@@ -596,7 +597,9 @@ function setLids(b) {
 // =====================================================================
 const pipeline = new THREE.RenderPipeline(renderer);
 const sceneColor = pass(scene, camera).getTextureNode('output');
-pipeline.outputNode = sceneColor.add(bloom(sceneColor, HIGH ? 0.55 : 0.45, 0.45, 0.95));
+// soft vignette: the board falls off into shadow toward the edges so the eye and LEDs carry the frame
+const vignette = mix(float(1), float(0.22), smoothstep(0.22, 0.9, length(screenUV.sub(0.5).mul(vec2(1.25, 1.0)))));
+pipeline.outputNode = sceneColor.add(bloom(sceneColor, HIGH ? 0.55 : 0.45, 0.45, 0.95)).mul(vignette);
 
 // =====================================================================
 // Behaviour: pupil, blinking, gaze
