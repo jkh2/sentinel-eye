@@ -1,34 +1,73 @@
 # Sentinel Eye
 
-A photoreal, wet human eye set into a living circuit board. It's built with three.js, WebGPU and TSL node shaders, and falls back to WebGL2 automatically.
+A photoreal, wet human eye set into a living circuit board. It watches you, follows you around the room, and its pupil breathes with the light. Built with three.js, WebGPU and TSL node shaders, it falls back to WebGL2 automatically.
 
 **Live:** https://jameskeithharwood.com/sentinel-eye/
 
-## What it does
+## Try it
 
-- **Realistic eye, no textures.** Everything is procedural: the iris stroma (crossing fibres, starburst, collarette, crypts, furrows, limbal ring), the sclera with its veins, and the tear film. The iris is seen through a real refracting cornea (IOR 1.376), so it shifts with your viewing angle the way a real one does.
-- **Real optics.** The cornea focuses light into a glowing crescent on the far side of the iris, while the limbus shades the near side. The iris fibres have real relief and self-shadowing, and the iris wobbles for a split second after each fast eye movement.
-- **A living tear film.** It's glossiest right after a blink, then dulls and breaks up in patches the longer it goes without one. Stare it down, or hit it with the penlight, and a tear wells up and rolls over the bezel onto the board, leaving a wet trail that dries.
-- **Wet seal and lashes.** Pale, veined tissue joins the eyeball to the steel bezel, and the lids have curled, clumped lashes and a moist rim.
-- **Behaves like an eye.** Saccades with natural latency, smooth pursuit, microsaccades and tremor. Blinks at a natural rhythm, with occasional double blinks.
-- **Social gaze.** It looks you in the eyes, flicking between your left and right eye like people do, and now and then glances at your mouth. It breaks eye contact naturally (often when calm, never when suspicious), glances at your hand when it moves, and answers a wave with a double blink. With several people in the room it follows each one, watches the closest or most active, and glances at the others. A **Glances** slider sets how much it looks around, from Focused (steady, intent watching; the default) to Lively.
-- **Pupil light reflex.** About 200 ms latency, fast constriction and slow dilation, plus hippus (the small resting oscillation of the pupil). Tap or click for a penlight flash.
-- **Camera tracking (optional).** MediaPipe pose tracking follows the closest person anywhere in the room. It falls back to motion detection, then to wandering.
-- **Nearest wins.** By default it watches the closest person. Switch on **Objects** and it also follows things you hold up to show it; switch on **Penlight** and it follows a moving flashlight or lighter. Both are off by default so the eye stays locked on people. It watches whoever or whatever is closest. If someone steps in front of you, it switches to them. Hold a cup, phone or book out toward it and it tracks the object; pull it back and it returns to your face. Pets walking by get watched too. Objects are found with MediaPipe's object detector, and their typical sizes give their distance.
-- **The doctor's penlight exam.** It sees bright lights (a flashlight, even a lighter flame) and follows one with smooth pursuit as you move it side to side, like a patient in a neuro exam. Shine it straight in and the pupil snaps down after a real reflex delay; keep it there and it squints, blinks and may tear up. Lamps already in view, or lights that sit still, are learned as background.
-- **Room light.** The camera doubles as a light meter. Dim the room and the pupil opens; shine a light at it and the pupil snaps down. The scene lighting follows your room too.
-- **Your reflection.** With the camera on, you see a ghost of yourself and your room in the wet cornea, mirror-reversed like a real reflection. It has an on/off toggle that's remembered between visits.
-- **Moods.** It dozes off when nobody's around and wakes up when you arrive. It gets curious (wider pupil, more glances), startles at sudden movement, and squints when you get too close or rest the cursor on it. You can also pick a mood by hand.
-- **The board is its nervous system.** Every blink sends a ring of light through the copper, fast eye movements fire pulses the way it looked, LEDs flash as the rings pass, and the whole board breathes slowly while it sleeps.
-- **3D window mode.** Head-coupled perspective, so the eye seems to come out of the screen.
-- **Your iris.** Presets plus custom outer and starburst colours. "New iris pattern" makes a unique one every time.
-- **Cyber board.** A dark procedural PCB with chips, SMD parts, copper traces with data pulses, and LEDs that blink and change colour (four moods). The LEDs near the eye cast real light, which glints on the cornea.
-- **Lite / High quality.** Lite for phones, High for strong GPUs. Shadows, resolution and detail scale with the setting.
+1. Open the live page on a desktop browser. Chrome or Edge with WebGPU looks best.
+2. Click **Track me with the camera** and allow camera access.
+3. Walk around the room. The eye locks onto whoever is closest and follows them.
+4. Dim the lights and watch the pupil open. Shine a light at the camera and watch it snap down.
+
+Without the camera, the eye holds eye contact with whoever is in front of the screen. Tap or click anywhere for a penlight flash.
+
+## The eye
+
+- **No textures, all procedural.** The iris (crossing fibres, a jagged starburst around the pupil, crypts, furrows, a dark limbal ring), the veined sclera and the tear film are all generated in shaders. The iris is seen through a real refracting cornea, so it shifts with your viewing angle like a real one.
+- **Real optics.** The cornea focuses light into a glowing crescent on the far side of the iris while the limbus shades the near side. The iris fibres have real relief, and the iris wobbles for a split second after every fast eye movement.
+- **A living tear film.** It's glossiest right after a blink, then dulls and breaks up in patches the longer it goes without one. Out-stare it or keep a bright light on it, and a tear wells up and rolls over the steel bezel onto the board, leaving a wet trail that dries.
+- **Lids and tissue.** Lids with curled, clumped lashes slide out from under the bezel to blink. Pale, veined tissue joins the eyeball to the steel.
+- **Your iris.** Pick a preset or set your own outer and starburst colours. **New iris pattern** makes a unique iris every time, like a fingerprint.
+
+## How it watches
+
+- **It tracks the closest person.** MediaPipe pose tracking works across a room. When someone steps in front of you, it switches to them. It commits to whoever it's watching for at least a second, so it never flickers between people.
+- **Smooth and steady.** It glides along as you move (smooth pursuit) and only jumps for big moves, like a real eye. A filter removes tracker jitter while staying responsive.
+- **It looks you in the eyes.** It holds on one of your eyes, switches now and then, and breaks eye contact naturally once in a while. The **Glances** slider sets how much it looks around, from **Focused** (steady and intent, the default) to **Lively**.
+- **It notices you.** It answers a wave with a double blink, gets curious when you step closer, gives a settling blink when you stop, and does a "there you are" double blink when you come back into view.
+- **Optional extras**, both off by default:
+  - **Objects**: also follows things you hold up to show it (cups, bottles, phones, books, toys) and pets that walk by.
+  - **Penlight**: follows a moving flashlight or lighter flame, like a patient in a doctor's eye exam.
+
+## Light and the pupil
+
+- **A real light reflex.** About 200 ms of latency, fast constriction and slow re-opening, plus the small resting oscillation of a living pupil.
+- **It reacts to your room.** With the camera on, **Room light** turns the webcam into a light meter. Dim the room and the pupil opens wide; brighten it and the pupil narrows. The scene's own lighting follows your room too.
+- **Shine a light in.** Aim a flashlight at the camera and the pupil snaps to a pinpoint, the lids squint, it blinks more, and a long glare brings a tear. Lamps that are already on, or that sit still, are learned as background.
+
+## Moods
+
+The mood shows in the panel, and you can also pick one by hand.
+
+- **Drowsy, then asleep:** when nobody's around (camera on), the lids grow heavy, then close. The eye rolls up and the board breathes slow blue.
+- **Waking:** someone arrives, and it snaps open with a double blink and a quick look around.
+- **Curious:** wider pupil, fewer blinks.
+- **Startled:** a truly sudden movement makes it blink, dart and flash red through the board.
+- **Suspicious:** get very close, or rest the cursor on it, and it squints at you.
+
+## The board
+
+- A dark procedural circuit board with chips, SMD parts, copper traces and a brushed-steel bezel with screws.
+- **LEDs** blink and drift through colours in four moods (Cyber, Rainbow, Alert, Calm). The ones nearest the eye cast real light, which glints on the wet cornea.
+- **The board is its nervous system.** Every blink sends a ring of light through the copper, big eye movements fire a pulse the way it looked, and the LEDs flash as the rings pass.
+
+## More camera features
+
+- **Your reflection:** a faint ghost of you and your room in the wet cornea, mirror-reversed like a real reflection. Toggle it with **Reflection**.
+- **3D window:** head-coupled perspective that shifts with your head, so the eye seems to come out of the screen.
+
+## Settings
+
+Light, pupil (auto or manual), redness, blink rate, LED mood, Glances, and **Lite / High** quality. High is the full-beauty version for strong GPUs; Lite is a best-effort fallback for weaker devices. The app remembers your iris colours, quality, gaze mode, Glances and camera toggles between visits.
+
+## Privacy
+
+Camera frames never leave your device. All tracking, light sensing and reflections run locally in the browser.
 
 ## Files
 
-- `index.html`: the app (a single file)
+- `index.html`: the whole app, in a single file
 - `ROADMAP.md`: what's done and what's next
-- `archive/`: earlier versions, kept so we can go back
-
-Camera frames never leave the device. All tracking runs locally in the browser.
+- `archive/`: every earlier version, kept so we can always go back
