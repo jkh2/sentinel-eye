@@ -960,7 +960,7 @@ const track = { on: false, kind: null, world: new THREE.Vector3(0, 0, 10), head:
   video: null, vtrack: null, pose: null, lastDet: 0, lastSeen: -10, prevGray: null, small: null,
   useRoom: true, light: 0.55, lightReady: false, base: null, expo0: null,
   refl: true, vtex: null, persons: 0, motionAvg: 0, lastPerson: -99, upCount: 0, downT: null, people: [], primary: null, nextId: 0,
-  det: null, objs: [], detTick: 0, targetId: null, switchN: 0, lastTargetT: -99, mid: null, glare: 0, glareSince: null, prevKind: null, lightHits: 0, lastSpot: null, targetSeenT: -99 };
+  det: null, objs: [], detTick: 0, targetId: null, switchN: 0, lastTargetT: -99, mid: null, glare: 0, glareSince: null, prevKind: null, lightHits: 0, lastSpot: null, targetSeenT: -99, targetSince: -99, challenger: null, lightMv: 0, lightLastMove: -99 };
 // Social gaze: where on the person to look, and when to look away
 const social = { sub: 'L', subUntil: 0, glance: null, glanceUntil: 0, nextBreak: 7, nextOther: 4, hand: null, waveT: 0, lastWaveAck: -99, handCool: 0, forceSacc: false };
 const sOut = new THREE.Vector3(), sv1 = new THREE.Vector3(), sv2 = new THREE.Vector3();
@@ -1000,15 +1000,23 @@ function analyzeLight(md, t) {
   if (spread > 0.07) return { n: 0, glare: 0 };
   return { cx: mx / LW, cy: my / LH, n, glare: n / (LW * LH) };
 }
-function chooseTarget(cands, t = 0) {       // nearest wins, but only once it is clearly nearer for a moment (no flicker)
+// Attention: one contest for lights, objects and people. Once it looks at something it stays at least a second;
+// a challenger must be clearly nearer (20%) for half a second straight; a lost target is held for 0.8 s.
+const DWELL = 1.0, CHALLENGE = 0.5, LOST_HOLD = 0.8;
+function chooseTarget(cands, t = 0) {
   const cur = track.targetId ? cands.find(c => c.id === track.targetId) : null;
+  const take = c => { track.targetId = c.id; track.targetSince = t; track.targetSeenT = t; track.challenger = null; return c; };
   if (cur) track.targetSeenT = t;
-  else if (track.targetId && t - track.targetSeenT < 0.5) return { kind: 'hold' };   // brief gap: don't bounce away
+  else if (track.targetId && t - track.targetSeenT < LOST_HOLD) return { kind: 'hold' };   // gap: keep looking where it was
   let best = null; for (const c of cands) if (!best || c.D < best.D) best = c;
   if (!best) return null;
-  if (!cur) { track.targetId = best.id; track.switchN = 0; track.targetSeenT = t; return best; }
-  if (best !== cur && best.D < cur.D * 0.85) { if (++track.switchN >= 3) { track.targetId = best.id; track.switchN = 0; return best; } }
-  else track.switchN = 0;
+  if (!cur) return take(best);
+  const ch = track.challenger, chC = ch ? cands.find(c => c.id === ch.id) : null;
+  if (chC && chC.D < cur.D * 0.8) {                                    // challenge survives brief detection gaps
+    ch.lastSeen = t;
+    if (t - ch.since > (chC.kind === 'light' ? 0.3 : CHALLENGE) && t - track.targetSince > DWELL) return take(chC);
+  } else if (chC || (ch && t - ch.lastSeen > 0.4)) track.challenger = null;
+  if (!track.challenger && best !== cur && best.D < cur.D * 0.8) track.challenger = { id: best.id, since: t, lastSeen: t };
   return cur;
 }
 function socialTarget(t) {
@@ -1150,10 +1158,12 @@ function updateTracking(t) {
   measureLight(gray);
   const mc = track.mid.getContext('2d', { willReadFrequently: true }); mc.drawImage(v, 0, 0, LW, LH);
   const lightSpot = analyzeLight(mc.getImageData(0, 0, LW, LH).data, t);
-  if (lightSpot.n && track.lastSpot && Math.hypot(lightSpot.cx - track.lastSpot.cx, lightSpot.cy - track.lastSpot.cy) < 0.2) track.lightHits++;
-  else track.lightHits = lightSpot.n ? 1 : 0;
+  const lsd = lightSpot.n && track.lastSpot ? Math.hypot(lightSpot.cx - track.lastSpot.cx, lightSpot.cy - track.lastSpot.cy) : 1;
+  if (lightSpot.n && lsd < 0.2) { track.lightHits++; track.lightMv = track.lightMv * 0.7 + lsd * 0.3; if (track.lightMv > 0.015) track.lightLastMove = t; }
+  else { track.lightHits = lightSpot.n ? 1 : 0; track.lightMv = 0; }
   track.lastSpot = lightSpot.n ? lightSpot : null;
   if (lightSpot.n && track.lightHits < 3) lightSpot.n = 0;              // must be a steady spot for several frames
+  const lightCounts = lightSpot.n && (t - track.lightLastMove < 2.5 || lightSpot.glare > 0.008);   // being moved, or aimed at the eye
   track.glare += (lightSpot.glare - track.glare) * 0.5;
   let sx = 0, sy = 0, n = 0;
   if (track.prevGray) for (let i = 0; i < gray.length; i++) if (Math.abs(gray[i] - track.prevGray[i]) > 22) { sx += i % 64; sy += (i / 64) | 0; n++; }
@@ -1164,7 +1174,7 @@ function updateTracking(t) {
     emo.startle = 1; track.lastStartle = t;                            // a truly sudden movement after stillness
   }
   track.motionAvg += (mf - track.motionAvg) * 0.15;
-  let found = null, objTarget = null;
+  let found = null, objTarget = null, lightTarget = null;
   if (track.pose) {
     const res = track.pose.detectForVideo(v, now), ar = (v.videoHeight || 480) / (v.videoWidth || 640);
     const cnt = (res.landmarks || []).length;
@@ -1220,19 +1230,21 @@ function updateTracking(t) {
     const eligible = o => o.hits >= 3 && o.score >= 0.5 && (ANIMALS[o.cls] ? t - o.lastMove < 2.5 : o.shown && t - o.lastMove < 4);
     const cands = people.map(p => ({ kind: 'person', ref: p, D: p.D, id: 'p' + p.id }))
       .concat(objs.filter(eligible).map(o => ({ kind: 'object', ref: o, D: o.D, id: 'o' + o.id })));
+    if (lightCounts) cands.push({ kind: 'light', ref: lightSpot, D: 0.05, id: 'light' });   // a light that matters beats everything
     const prevTarget = track.targetId, tg = chooseTarget(cands, t);
     if (tg && prevTarget && tg.id !== prevTarget) { fx.reset(); fy.reset(); fz.reset(); social.forceSacc = true; emo.interest = Math.max(emo.interest, 0.04); }
     if (tg?.kind === 'hold') { found = null; objTarget = null; }        // target blinked out of detection: keep looking where it was
+    else if (tg?.kind === 'light') { lightTarget = tg.ref; found = null; }
     else if (tg?.kind === 'object') { objTarget = tg.ref; found = null; track.primary = null; }
     else { found = tg?.ref || null; track.primary = found; }
   }
-  if (lightSpot.n) {                                                   // a light: it follows it like a patient following a penlight
+  if (lightTarget) {                                                   // a light: it follows it like a patient following a penlight
     if (track.prevKind !== 'light') { fx.reset(); fy.reset(); fz.reset(); social.forceSacc = true; emo.interest = Math.max(emo.interest, 0.05); }
     track.kind = 'light'; track.lastSeen = t; track.lastTargetT = t;
-    headToWorld(lightSpot.cx, lightSpot.cy, (found?.D ?? track.primary?.D ?? 0.8) * 0.75, t);
+    headToWorld(lightTarget.cx, lightTarget.cy, (found?.D ?? track.primary?.D ?? 0.8) * 0.75, t);
     state.nearness = 0;
     $('camStatus').textContent = `watching light${track.glare > 0.01 ? ' · glare' : ''}`;
-    prev.strokeStyle = '#ffe27a'; prev.lineWidth = 2; prev.beginPath(); prev.arc((1 - lightSpot.cx) * 96, lightSpot.cy * 72, 6, 0, 7); prev.stroke();
+    prev.strokeStyle = '#ffe27a'; prev.lineWidth = 2; prev.beginPath(); prev.arc((1 - lightTarget.cx) * 96, lightTarget.cy * 72, 6, 0, 7); prev.stroke();
   } else if (objTarget) {                                              // watching a held or moving object
     track.kind = 'object'; track.lastSeen = t; track.lastTargetT = t; headToWorld(objTarget.cx, objTarget.cy, objTarget.D, t);
     state.nearness = 0;
