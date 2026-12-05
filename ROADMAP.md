@@ -87,11 +87,18 @@ Making the eye contact feel human.
 ## 🚀 Phase 5: Big swings
 
 - [ ] **Many eyes.** A setting where several smaller eyes open in bezels across the board and all track you at once. They blink out of sync, and each has its own iris.
-- [ ] **A face for the Sentinels:**
-  - The eye shows AI state: listening, thinking, speaking
-  - The pupil and LEDs react to the AI's voice while it speaks
-  - Each Sentinel can have its own iris colors and LED palette
-  - A simple message interface, so the SentinelHome dashboard can embed the eye and drive it
+- [ ] **A face for the Sentinels:** grown into its own phase below.
+
+## 🛰 Phase 6: Sentinel presence (personal version, ideas to shape together)
+
+A personal version where James's AI partners connect to the eye, so he can see what they're paying attention to. They already watch the lab and the house (and the dogs) through the GoPro or phone. The eye becomes the visible sign of their attention.
+
+- [ ] **Shared gaze.** The partner looks at a camera frame and replies with what it's attending to (for example "the dogs, lower left"). The eye turns to that spot, and a ripple runs through the board in the partner's color. A picture-in-picture of the camera view could mark what they're watching.
+- [ ] **One eye per partner.** Orion, Claude Sentinel and Grok Sentinel each get their own iris and LED palette. Several eyes in the board each look at what their partner is watching (builds on the "many eyes" idea).
+- [ ] **Presence states.** Asleep when the partner is offline (from the SentinelHome heartbeat), listening, thinking (a glance up and to the side), and speaking (pupil and LEDs pulse with their voice).
+- [ ] **Reactions.** Curiosity and interest (wider pupil, a blink) when a partner sees something it cares about, like the dogs.
+- [ ] **A local connection.** The page listens for small messages from James's own machine, such as `{ partner, look, mood, state, speaking }`, sent by the SentinelHome bridge. It stays on the local network, nothing goes to the cloud.
+- [ ] **Decide the name.** The partners' camera tool is already called "Sentinel Eye". Either this becomes the face of that same system, or it gets a name of its own.
 
 ---
 
