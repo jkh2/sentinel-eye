@@ -686,6 +686,7 @@ function clampDir(d) {
   return d;
 }
 const lookAtPoint = p => want.copy(p).sub(eyeCenter).normalize();
+const isLocked = t => track.on ? track.kind === 'person' : (state.gazeMode === 'follow' && t - state.lastPointerMove < 5);
 function computeWant(t) {
   let mode = state.gazeMode;
   if (track.on) mode = track.kind ? 'track' : 'wander';
@@ -706,9 +707,14 @@ function computeWant(t) {
   if (t < emo.dartsUntil) {                                                                       // startled / waking: quick looks around
     if (t > emo.dartAt) { emo.dartDir.set(rand(-0.75, 0.75), rand(-0.45, 0.45), 1).normalize(); emo.dartAt = t + rand(0.12, 0.28); }
     want.copy(emo.dartDir);
-  } else if (emo.cur === 'curious' || emo.cur === 'calm') {                                      // natural glances away and back
-    if (t > emo.glanceAt) { emo.glanceUntil = t + rand(0.25, 0.6); emo.glanceDir.set(rand(-0.6, 0.6), rand(-0.35, 0.35), 1).normalize();
-      emo.glanceAt = t + (emo.cur === 'curious' ? rand(1.6, 3.5) : rand(4, 9)); }
+  } else if (emo.cur === 'curious' || emo.cur === 'calm') {
+    // locked on someone: watch intently; only a rare, brief break of eye contact when calm
+    const locked = isLocked(t);
+    if (t > emo.glanceAt) {
+      const allow = !locked || emo.cur === 'calm';
+      if (allow) { emo.glanceUntil = t + (locked ? rand(0.18, 0.32) : rand(0.25, 0.6)); emo.glanceDir.set(rand(-0.5, 0.5), rand(-0.3, 0.3), 1).normalize(); }
+      emo.glanceAt = t + (locked ? rand(12, 20) : emo.cur === 'curious' ? rand(1.6, 3.5) : rand(4, 9));
+    }
     if (t < emo.glanceUntil) want.copy(emo.glanceDir);
   }
   if (blinkAmt > 0.3) want.lerp(FWD, 0.5).normalize();
@@ -717,7 +723,8 @@ function computeWant(t) {
 function updateGaze(t, dt) {
   computeWant(t);
   const err = gaze.angleTo(want);
-  if (!saccade && err > THREE.MathUtils.degToRad(2.5)) {
+  const locked = isLocked(t);
+  if (!saccade && err > THREE.MathUtils.degToRad(locked ? 7 : 2.5)) {
     saccade = { start: t + (emo.cur === 'startled' ? rand(0.04, 0.08) : rand(0.1, 0.18)), from: gaze.clone(), to: want.clone(), dur: 0.025 + err * 0.12, big: err > 0.09 };
   }
   if (saccade && saccade.big && t >= saccade.start && t - lastSaccRipple > 0.22 && emo.cur !== 'asleep') {   // fire a pulse the way it looked
@@ -732,7 +739,7 @@ function updateGaze(t, dt) {
       gaze.copy(saccade.from).lerp(saccade.to, 1 - Math.pow(1 - k, 3)).normalize();
       if (k >= 1) saccade = null;
     }
-  } else gaze.lerp(want, 1 - Math.exp(-dt / (emo.cur === 'drowsy' ? 0.4 : 0.09))).normalize();
+  } else gaze.lerp(want, 1 - Math.exp(-dt / (emo.cur === 'drowsy' ? 0.4 : locked ? 0.06 : 0.09))).normalize();   // smooth pursuit
   if (t > nextMicro) { micro.set(rand(-.5, .5), rand(-.5, .5), 0).multiplyScalar(0.012); nextMicro = t + rand(0.4, 1.3); }
   tmp.copy(gaze).add(micro);
   tmp.x += Math.sin(t * 61) * 0.0007 + Math.sin(t * 83) * 0.0005; tmp.y += Math.cos(t * 71) * 0.0007;
@@ -774,7 +781,7 @@ function enterMood(m, t) {
   if (m === emo.cur) return;
   emo.cur = m; emo.since = t; emo.p = MOOD_P[m];
   $('moodVal').textContent = m;
-  if (m === 'startled') { triggerBlink(t, 0.02); emo.dartsUntil = t + 0.9; emitRipple(0, 0, 1, 0, 0, 2.2, v0c.set('#ff2a2a'), 7); }
+  if (m === 'startled') { triggerBlink(t, 0.02); emo.dartsUntil = t + (isLocked(t) ? 0.4 : 0.8); emitRipple(0, 0, 1, 0, 0, 2.2, v0c.set('#ff2a2a'), 7); }
   if (m === 'waking') { blinkT = -1; triggerBlink(t, 0.35); doubleBlink = true; emo.dartsUntil = t + 0.9; emitRipple(0, 0, 1, 0, 0, 1.6, v0c.set('#5fe3ff'), 3); }
   if (m === 'curious') emitRipple(0, 0, 1, 0, 0, 0.8, v0c.set('#ffb347'), 4);
 }
@@ -824,7 +831,7 @@ const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmar
 const track = { on: false, kind: null, world: new THREE.Vector3(0, 0, 10), head: new THREE.Vector3(0, 0, 0.65), win: false,
   video: null, vtrack: null, pose: null, lastDet: 0, lastSeen: -10, prevGray: null, small: null,
   useRoom: true, light: 0.55, lightReady: false, base: null, expo0: null,
-  refl: true, vtex: null, persons: 0, motionAvg: 0 };
+  refl: true, vtex: null, persons: 0, motionAvg: 0, lastPerson: -99, upCount: 0, downT: null };
 try { track.refl = localStorage.getItem('sentinelEyeRefl') !== 'off'; } catch {}
 const TAN = 2 * Math.tan(THREE.MathUtils.degToRad(62) / 2), CSS_PX_M = 0.0254 / 100;
 const LIN = new Float32Array(256).map((_, i) => Math.pow(i / 255, 2.2));
@@ -862,7 +869,7 @@ function headToWorld(nx, ny, D) {
   const vw = track.video.videoWidth || 640, vh = track.video.videoHeight || 480;
   const screenH = innerHeight * CSS_PX_M, s = viewHeight() / screenH;
   const Xm = (0.5 - nx) * D * TAN, Ym = (0.5 - ny) * D * TAN * (vh / vw) + screenH / 2 + 0.01;   // webcam sits above the screen
-  track.head.lerp(v0.set(Xm, Ym, D), 0.35);
+  track.head.lerp(v0.set(Xm, Ym, D), 0.45);
   track.world.set(track.head.x * s, track.head.y * s, track.head.z * s);
 }
 // Room light: webcams auto-expose, so combine absolute level, change against a slow baseline
@@ -896,12 +903,18 @@ function updateTracking(t) {
   let sx = 0, sy = 0, n = 0;
   if (track.prevGray) for (let i = 0; i < gray.length; i++) if (Math.abs(gray[i] - track.prevGray[i]) > 22) { sx += i % 64; sy += (i / 64) | 0; n++; }
   const mf = n / gray.length;
-  if (mf > 0.22 && track.motionAvg < 0.05) emo.startle = 1;           // sudden big movement after stillness
+  const lightJump = Math.abs(track.light - (track.lastLight ?? track.light)) > 0.15; track.lastLight = track.light;
+  const personNow = t - track.lastPerson < 1.0;
+  if (mf > (personNow ? 0.55 : 0.35) && track.motionAvg < 0.03 && !lightJump && t - (track.lastStartle ?? -99) > 15) {
+    emo.startle = 1; track.lastStartle = t;                            // a truly sudden movement after stillness
+  }
   track.motionAvg += (mf - track.motionAvg) * 0.15;
   let found = null;
   if (track.pose) {
     const res = track.pose.detectForVideo(v, now), ar = (v.videoHeight || 480) / (v.videoWidth || 640);
-    const cnt = (res.landmarks || []).length; if (cnt > track.persons) emo.newcomer = true; track.persons = cnt;
+    const cnt = (res.landmarks || []).length;
+    if (cnt > track.persons) { if (++track.upCount >= 5) { emo.newcomer = true; track.persons = cnt; track.upCount = 0; } }
+    else { track.upCount = 0; if (cnt < track.persons) { track.downT ??= t; if (t - track.downT > 1.5) { track.persons = cnt; track.downT = null; } } else track.downT = null; }
     let best = 0;
     for (const lm of res.landmarks || []) {
       const vis = i => (lm[i].visibility ?? 1) > 0.5, dist = (a, b) => Math.hypot(lm[a].x - lm[b].x, (lm[a].y - lm[b].y) * ar);
@@ -914,10 +927,12 @@ function updateTracking(t) {
     }
   }
   if (found) {
-    track.kind = 'person'; track.lastSeen = t; headToWorld(found.nx, found.ny, found.D);
+    track.kind = 'person'; track.lastSeen = t; track.lastPerson = t; headToWorld(found.nx, found.ny, found.D);
     state.nearness = clamp01((0.6 - found.D) / 0.4);
     $('camStatus').textContent = `person · ${found.D.toFixed(1)} m`;
     prev.fillStyle = '#5fe3ff'; prev.beginPath(); prev.arc((1 - found.nx) * 96, found.ny * 72, 4, 0, 7); prev.fill();
+  } else if (t - track.lastPerson < 1.5) {
+    track.kind = 'person';                                               // brief dropout: keep watching where they were
   } else {
     if (n > 60) {
       track.kind = 'motion'; track.lastSeen = t; headToWorld(sx / n / 64, sy / n / 48, 1.8); state.nearness = 0;
