@@ -82,6 +82,8 @@
     </div>
     <div class="row"><label>Gaze</label>
       <div class="seg" id="gazeMode"><button data-v="follow" class="on">Cursor</button><button data-v="you">At you</button><button data-v="wander">Wander</button></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--dim);margin-top:8px"><span>Focused</span><span>Glances</span><span>Lively</span></div>
+      <input type="range" id="lively" min="0" max="100" value="20">
     </div>
     <div class="row"><label>LED mood</label>
       <div class="seg" id="ledMood"><button data-v="cyber" class="on">Cyber</button><button data-v="rainbow">Rainbow</button><button data-v="alert">Alert</button><button data-v="calm">Calm</button></div>
@@ -690,7 +692,9 @@ pipeline.outputNode = sceneColor.add(bloom(sceneColor, HIGH ? 0.55 : 0.45, 0.45,
 // Behaviour: pupil, blinking, gaze
 // =====================================================================
 const state = { light: 0.55, pupilMode: 'auto', pupilManual: 0.45, flash: 0, gazeMode: 'follow',
-  lastPointerMove: -10, pointer: new THREE.Vector2(0, 0), blinkRate: 0.5, nearness: 0, pointerSpeed: 0 };
+  lastPointerMove: -10, pointer: new THREE.Vector2(0, 0), blinkRate: 0.5, nearness: 0, pointerSpeed: 0, lively: 0.2 };
+try { const l = localStorage.getItem('sentinelEyeLively'); if (l != null) state.lively = +l; } catch {}
+const glanceScale = () => THREE.MathUtils.lerp(3.2, 0.6, state.lively);     // Focused: long, steady looks · Lively: busy, glancy
 const stimHist = []; let pupilR = 0.2;
 const effectiveLight = () => (track.on && track.useRoom && track.lightReady) ? track.light : state.light;
 function updatePupil(t, dt) {
@@ -768,7 +772,7 @@ function computeWant(t) {
     if (t > emo.glanceAt) {
       const allow = !locked || emo.cur === 'calm';
       if (allow) { emo.glanceUntil = t + (locked ? rand(0.18, 0.32) : rand(0.25, 0.6)); emo.glanceDir.set(rand(-0.5, 0.5), rand(-0.3, 0.3), 1).normalize(); }
-      emo.glanceAt = t + (locked ? rand(12, 20) : emo.cur === 'curious' ? rand(1.6, 3.5) : rand(4, 9));
+      emo.glanceAt = t + (locked ? rand(12, 20) : emo.cur === 'curious' ? rand(1.6, 3.5) : rand(4, 9)) * glanceScale();
     }
     if (t < emo.glanceUntil) want.copy(emo.glanceDir);
   }
@@ -968,16 +972,17 @@ function socialTarget(t) {
   if (g) { social.glance = null; social.forceSacc = true; }            // and back to you
   const sus = emo.cur === 'suspicious', calm = emo.cur === 'calm';
   if (social.hand && t - social.hand.t < 0.15 && t > social.handCool && !sus) {
-    social.glance = { type: 'hand' }; social.glanceUntil = t + rand(0.35, 0.6); social.handCool = t + rand(0.9, 1.6); social.forceSacc = true;
+    social.glance = { type: 'hand' }; social.glanceUntil = t + rand(0.35, 0.6); social.handCool = t + rand(1.5, 3) * glanceScale(); social.forceSacc = true;
     return sOut.copy(track.world).add(off(social.hand));
   }
   if (track.people.length > 1 && t > social.nextOther && !sus) {      // someone else in the room gets a look
-    social.nextOther = t + rand(5, 10);
-    const o = track.people.filter(q => q.id !== P.id).sort((a, b) => (b.energy + b.size * 2) - (a.energy + a.size * 2))[0];
+    social.nextOther = t + rand(5, 10) * glanceScale();
+    const o = track.people.filter(q => q.id !== P.id && t - q.firstSeen > 2 && q.size > P.size * 0.45)        // real, steady people only
+      .sort((a, b) => (b.energy + b.size * 2) - (a.energy + a.size * 2))[0];
     if (o) { social.glance = { type: 'other', id: o.id }; social.glanceUntil = t + rand(0.7, 1.4); social.forceSacc = true; return socialTarget(t); }
   }
   if (t > social.nextBreak) {                                          // natural break in eye contact
-    social.nextBreak = t + (calm ? rand(6, 12) : emo.cur === 'curious' ? rand(14, 24) : rand(10, 18));
+    social.nextBreak = t + (calm ? rand(6, 10) : emo.cur === 'curious' ? rand(12, 20) : rand(9, 15)) * glanceScale();
     if (!sus && emo.cur !== 'startled') {
       social.glance = { type: 'away', dir: new THREE.Vector3(rand(-0.5, 0.5), rand(-0.35, 0.15), 1).normalize() };
       social.glanceUntil = t + rand(0.25, 0.5); social.forceSacc = true;
@@ -985,8 +990,10 @@ function socialTarget(t) {
     }
   }
   if (t > social.subUntil) {                                           // eye to eye, now and then the mouth
-    social.sub = P.mouth && calm && Math.random() < 0.15 ? 'M' : social.sub === 'L' ? 'R' : 'L';
-    social.subUntil = t + (social.sub === 'M' ? rand(0.3, 0.5) : rand(0.5, 1.8)); social.forceSacc = true;
+    const prevSub = social.sub;
+    social.sub = P.mouth && calm && Math.random() < 0.18 * state.lively ? 'M' : (Math.random() < 0.65 ? social.sub === 'M' ? 'L' : social.sub : social.sub === 'L' ? 'R' : 'L');
+    social.subUntil = t + (social.sub === 'M' ? rand(0.3, 0.5) : rand(0.6, 1.5) * glanceScale());
+    if (social.sub !== prevSub) social.forceSacc = true;               // mostly holds one eye; switches now and then
   }
   const pt = social.sub === 'M' ? P.mouth : social.sub === 'L' ? P.eyeL : P.eyeR;
   return sOut.copy(track.world).add(off(pt));
@@ -1108,8 +1115,8 @@ function updateTracking(t) {
     for (const p of people) {
       let q = null, bd = 0.18;
       for (const o of track.people) { const d = Math.hypot(p.nx - o.nx, p.ny - o.ny); if (d < bd) { bd = d; q = o; } }
-      if (!q) { p.id = ++track.nextId; continue; }
-      p.id = q.id; p.energy = q.energy * 0.85 + Math.min(bd / dtDet, 2) * 0.15;
+      if (!q) { p.id = ++track.nextId; p.firstSeen = t; continue; }
+      p.id = q.id; p.firstSeen = q.firstSeen ?? t; p.energy = q.energy * 0.85 + Math.min(bd / dtDet, 2) * 0.15;
       const hdx = p.nx - q.nx, hdy = p.ny - q.ny;                       // hand motion relative to the body
       p.handSpeed = [0, 1].map(k => p.wrists[k] && q.wrists[k] ? Math.hypot(p.wrists[k].x - q.wrists[k].x - hdx, p.wrists[k].y - q.wrists[k].y - hdy) / dtDet : 0);
     }
@@ -1128,9 +1135,10 @@ function updateTracking(t) {
     else if (track.wasMoving && sp < 0.12) { track.wasMoving = false; if (Math.random() < 0.55) triggerBlink(t, 0.12); }   // you stop: a settling blink
     state.nearness = clamp01((0.6 - found.D) / 0.4);
     const hk = found.handSpeed[0] >= found.handSpeed[1] ? 0 : 1, hs = found.handSpeed[hk], w = found.wrists[hk];
-    if (hs > 0.9 && w) {                                                 // a moving hand catches its eye
+    const raised = found.shoulderY != null && w && w.y < found.shoulderY;
+    if (w && (raised ? hs > THREE.MathUtils.lerp(1.6, 0.8, state.lively) : hs > THREE.MathUtils.lerp(3.0, 1.4, state.lively))) {   // only real gestures, not typing
       social.hand = { x: w.x, y: w.y, t };
-      if (found.shoulderY != null && w.y < found.shoulderY) social.waveT += 0.055;   // hand up and moving: a wave
+      if (raised) social.waveT += 0.055;                                // hand up and moving: a wave
     } else social.waveT = Math.max(0, social.waveT - 0.03);
     if (social.waveT > 1.0 && t - social.lastWaveAck > 8) {              // it waves back, in its way
       social.lastWaveAck = t; social.waveT = 0; triggerBlink(t, 0.1); doubleBlink = true; emo.interest = 0.07;
@@ -1184,6 +1192,8 @@ $('newIris').onclick = newIris;
 $('light').oninput = e => { state.light = e.target.value / 100; };
 $('red').oninput = e => { U.redness.value = e.target.value / 100; $('redVal').textContent = e.target.value + '%'; };
 $('pupil').oninput = e => { state.pupilManual = e.target.value / 100; };
+$('lively').value = Math.round(state.lively * 100);
+$('lively').oninput = e => { state.lively = e.target.value / 100; try { localStorage.setItem('sentinelEyeLively', state.lively); } catch {} };
 $('blink').oninput = e => { state.blinkRate = e.target.value / 100; const v = +e.target.value;
   $('blinkVal').textContent = v === 0 ? 'off' : v < 35 ? 'slow' : v < 70 ? 'normal' : 'fast'; };
 function seg(id, fn) {

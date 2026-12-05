@@ -1,0 +1,1265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Sentinel Eye</title>
+<style>
+  :root { --fg:#e8ecf2; --dim:#8b95a5; --panel:rgba(10,13,18,.8); --line:rgba(255,255,255,.08); --accent:#5fe3ff; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:#030405; color:var(--fg); font:13px/1.4 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; overflow:hidden; touch-action:none; }
+  canvas#gl { display:block; }
+  #hud { position:fixed; top:14px; left:14px; width:262px; max-height:calc(100% - 28px); overflow:auto; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 14px; backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); user-select:none; scrollbar-width:thin; }
+  #hud.closed .body { display:none; }
+  #hud header { display:flex; align-items:center; justify-content:space-between; cursor:pointer; gap:8px; }
+  #hud h1 { font-size:14px; letter-spacing:.16em; margin:0; font-weight:600; text-transform:uppercase; }
+  #hud h1 span { color:var(--accent); }
+  #badge { font-size:10px; padding:2px 6px; border-radius:6px; border:1px solid var(--line); color:var(--dim); }
+  .row { margin-top:11px; }
+  .row > label { display:flex; justify-content:space-between; color:var(--dim); font-size:11px; letter-spacing:.06em; text-transform:uppercase; margin-bottom:5px; }
+  .row > label b { color:var(--fg); font-weight:500; text-transform:none; letter-spacing:0; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  input[type=range]:disabled { opacity:.35; }
+  .swatches { display:flex; flex-wrap:wrap; gap:6px; }
+  .sw { width:24px; height:24px; border-radius:50%; border:2px solid transparent; cursor:pointer; box-shadow:inset 0 0 0 1px rgba(255,255,255,.15); }
+  .sw.on { border-color:#fff; }
+  .pickers { display:flex; gap:8px; margin-top:8px; }
+  .pickers label { flex:1; display:flex; align-items:center; gap:6px; font-size:11px; color:var(--dim); }
+  input[type=color] { width:30px; height:24px; border:1px solid var(--line); border-radius:6px; background:none; padding:0; cursor:pointer; }
+  .seg { display:flex; gap:4px; flex-wrap:wrap; }
+  .seg button, .btn { flex:1; background:rgba(255,255,255,.05); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:6px 4px; font:inherit; font-size:12px; cursor:pointer; white-space:nowrap; }
+  .seg button.on, .btn.on { background:rgba(95,227,255,.15); border-color:rgba(95,227,255,.5); }
+  .btn:hover, .seg button:hover { background:rgba(255,255,255,.1); }
+  .btn:disabled, .seg button:disabled { opacity:.4; cursor:default; }
+  #camBox { display:none; margin-top:8px; gap:8px; align-items:center; }
+  #camBox canvas { width:96px; height:72px; border-radius:6px; border:1px solid var(--line); background:#000; }
+  #camStatus { font-size:11px; color:var(--dim); flex:1; }
+  #meter { height:4px; border-radius:2px; background:rgba(255,255,255,.08); margin-top:6px; overflow:hidden; }
+  #meter i { display:block; height:100%; width:0; background:linear-gradient(90deg,#3a4a66,#ffd27a); transition:width .1s; }
+  select { width:100%; background:rgba(255,255,255,.05); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:6px; font:inherit; font-size:12px; }
+  select option { background:#11151c; }
+  #hint { position:fixed; bottom:12px; left:50%; transform:translateX(-50%); color:var(--dim); font-size:12px; text-align:center; pointer-events:none; opacity:.8; white-space:nowrap; text-shadow:0 1px 3px #000; }
+  #err { position:fixed; inset:0; display:none; align-items:center; justify-content:center; text-align:center; padding:30px; color:#f0b0b0; }
+  @media (max-width:600px){ #hud{ width:auto; right:14px; } #hint{ font-size:10.5px; } }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+  "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+  "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  <header id="hudHead"><h1>Sentinel <span>Eye</span></h1><span id="badge">…</span></header>
+  <div class="body">
+    <div class="row"><label>Iris <b id="irisName">Hazel</b></label>
+      <div class="swatches" id="swatches"></div>
+      <div class="pickers">
+        <label><input type="color" id="pkOuter"> Outer</label>
+        <label><input type="color" id="pkInner"> Starburst</label>
+      </div>
+    </div>
+    <div class="row"><button class="btn" id="newIris">New iris pattern (each one is unique)</button></div>
+    <div class="row"><label>Camera <b id="camState">off</b></label>
+      <button class="btn" id="camBtn">Track me with the camera</button>
+      <div id="camBox"><canvas id="camPrev" width="96" height="72"></canvas><div id="camStatus">starting…</div></div>
+      <div class="seg" style="margin-top:6px">
+        <button id="roomBtn" disabled title="The pupil and the scene lighting follow the light your camera sees">Room light</button>
+        <button id="winBtn" disabled title="Perspective follows your head, so the eye seems to come out of the screen">3D window</button>
+        <button id="reflBtn" disabled title="Your reflection in the wet cornea">Reflection</button>
+      </div>
+    </div>
+    <div class="row"><label>Mood <b id="moodVal">calm</b></label>
+      <select id="moodSel"><option value="auto">Auto: reacts to you</option><option value="calm">Calm</option><option value="curious">Curious</option><option value="startled">Startled</option><option value="suspicious">Suspicious</option><option value="drowsy">Drowsy</option><option value="asleep">Asleep</option></select>
+    </div>
+    <div class="row"><label>Light <b id="lightVal">55%</b></label><input type="range" id="light" min="0" max="100" value="55"><div id="meter"><i></i></div></div>
+    <div class="row"><label>Pupil <b id="pupilVal">auto</b></label>
+      <div class="seg" id="pupilMode"><button data-v="auto" class="on">Auto</button><button data-v="manual">Manual</button></div>
+      <input type="range" id="pupil" min="0" max="100" value="45" style="margin-top:6px;display:none">
+    </div>
+    <div class="row"><label>Gaze</label>
+      <div class="seg" id="gazeMode"><button data-v="follow" class="on">Cursor</button><button data-v="you">At you</button><button data-v="wander">Wander</button></div>
+    </div>
+    <div class="row"><label>LED mood</label>
+      <div class="seg" id="ledMood"><button data-v="cyber" class="on">Cyber</button><button data-v="rainbow">Rainbow</button><button data-v="alert">Alert</button><button data-v="calm">Calm</button></div>
+    </div>
+    <div class="row"><label>Redness <b id="redVal">45%</b></label><input type="range" id="red" min="0" max="100" value="45"></div>
+    <div class="row"><label>Blink rate <b id="blinkVal">normal</b></label><input type="range" id="blink" min="0" max="100" value="50"></div>
+    <div class="row"><label>Quality <b style="font-size:10px;color:var(--dim)">(reloads)</b></label>
+      <div class="seg" id="quality"><button data-v="lite">Lite</button><button data-v="high">High</button></div>
+    </div>
+  </div>
+</div>
+<div id="hint">Move to guide its gaze · drag to orbit · scroll to zoom · <b>tap / click = penlight</b></div>
+<div id="err"></div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import {
+  uniform, vec2, vec3, vec4, float, color, texture, attribute, positionLocal, positionWorld, normalLocal,
+  cameraPosition, modelWorldMatrixInverse, normalize, refract, reflect, normalWorld, dot, length, dFdx, dFdy, positionView, normalView, cross, sign, cameraViewMatrix, mix, smoothstep, clamp, exp, abs, pow,
+  max, min, sin, cos, select, pass, screenUV, bumpMap, mx_noise_float, mx_fractal_noise_float, mx_worley_noise_float
+} from 'three/tsl';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+
+const params = new URLSearchParams(location.search);
+const isMobile = matchMedia('(pointer:coarse)').matches || Math.min(innerWidth, innerHeight) < 600;
+let QUALITY = isMobile ? 'lite' : 'high';
+try { QUALITY = localStorage.getItem('sentinelEyeQuality') || QUALITY; } catch {}
+if (params.get('q')) QUALITY = params.get('q');
+const HIGH = QUALITY === 'high';
+const $ = id => document.getElementById(id);
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp01 = (x, lo = 0, hi = 1) => Math.min(Math.max(x, lo), hi);
+
+// =====================================================================
+// Renderer, scene, camera
+// =====================================================================
+const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('gl') });
+renderer.domElement.id = 'gl';
+renderer.setPixelRatio(HIGH ? Math.min(devicePixelRatio, 2) : Math.min(devicePixelRatio, 1.25));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = HIGH;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+try { await renderer.init(); } catch (e) {
+  const el = $('err'); el.style.display = 'flex'; el.textContent = 'Could not start the GPU renderer: ' + e.message; throw e;
+}
+$('badge').textContent = (renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL2') + ' · ' + QUALITY;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 200);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.06; controls.enablePan = false; controls.rotateSpeed = 0.5;
+controls.minAzimuthAngle = -0.65; controls.maxAzimuthAngle = 0.65;
+controls.minPolarAngle = Math.PI / 2 - 0.6; controls.maxPolarAngle = Math.PI / 2 + 0.55;
+
+function viewHeight() { return Math.max(4.8, 3.9 / (innerWidth / innerHeight)); }   // board-plane height in view
+function fitCamera() {
+  const d = (viewHeight() / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  camera.position.set(0, 0, d);
+  controls.minDistance = d * 0.32; controls.maxDistance = d * 1.6;
+  controls.target.set(0, 0, 0); controls.update();
+}
+fitCamera();
+
+// Dark studio environment with softboxes → window-shaped catchlights on wet surfaces
+function buildStudio() {
+  const s = new THREE.Scene();
+  s.add(new THREE.Mesh(new THREE.SphereGeometry(30, 32, 16), new THREE.MeshBasicMaterial({ color: new THREE.Color(0x0e1014), side: THREE.BackSide })));
+  const box = (w, h, col, k, pos) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(k), side: THREE.DoubleSide }));
+    m.position.set(...pos); m.lookAt(0, 0, 0); s.add(m);
+  };
+  box(6, 4.2, 0xfff1e2, 7, [7, 8, 11]);
+  box(1.3, 8, 0xd6e4ff, 3.5, [-11, 1, 7]);
+  box(4, 4, 0x3fd8ff, 1.6, [-7, -6, 8]);
+  box(4, 4, 0xffa040, 1.2, [8, -7, 6]);
+  box(16, 4, 0x20242e, 1, [0, 14, 2]);
+  box(18, 10, 0xffffff, 0.3, [0, 0, 18]);     // broad front fill so brushed steel has something to reflect
+  box(10, 10, 0xfff0dd, 0.3, [0, -14, 4]);
+  return s;
+}
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(buildStudio(), 0.02).texture;
+scene.backgroundNode = color(0x020203);
+
+const key = new THREE.DirectionalLight(0xfff1e4, 2.4);
+key.position.set(7, 8, 11).normalize().multiplyScalar(14);
+key.castShadow = HIGH;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 2, far: 30 });
+key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02; key.shadow.radius = 4;
+scene.add(key);
+const pen = new THREE.PointLight(0xffffff, 0, 30, 2); scene.add(pen);
+const uTime = uniform(0);
+
+// =====================================================================
+// Circuit board: copper / pads / silkscreen drawn procedurally into a canvas
+// =====================================================================
+const BOARD_W = 20, BOARD_H = 14, KEEP_R = 1.62;
+function buildPCB(res) {
+  const pxu = res / BOARD_W, W = res, H = Math.round(res * BOARD_H / BOARD_W);
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = 'lighter'; g.lineJoin = 'round'; g.lineCap = 'round';
+  const X = x => (x + BOARD_W / 2) * pxu, Y = y => (BOARD_H / 2 - y) * pxu;
+  const COP = 'rgb(255,0,0)', PAD = 'rgb(0,255,0)', SILK = 'rgb(0,0,255)';
+  const CELL = 0.12, gc = Math.ceil(BOARD_W / CELL), gr = Math.ceil(BOARD_H / CELL), occ = new Uint8Array(gc * gr);
+  const cells = (x0, y0, x1, y1, f) => {
+    const i0 = Math.floor((x0 + BOARD_W / 2) / CELL), i1 = Math.floor((x1 + BOARD_W / 2) / CELL);
+    const j0 = Math.floor((y0 + BOARD_H / 2) / CELL), j1 = Math.floor((y1 + BOARD_H / 2) / CELL);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const k = (i < 0 || j < 0 || i >= gc || j >= gr) ? -1 : j * gc + i;
+      if (f(k) === false) return false;
+    }
+    return true;
+  };
+  const free = (x0, y0, x1, y1) => cells(x0, y0, x1, y1, k => k >= 0 && !occ[k]);
+  const take = (x0, y0, x1, y1) => cells(x0, y0, x1, y1, k => { if (k >= 0) occ[k] = 1; });
+  const inKeep = (x, y, r = KEEP_R + 0.25) => Math.hypot(x, y) < r;
+  const poly = (pts, w, col = COP) => {
+    g.strokeStyle = col; g.lineWidth = w * pxu; g.beginPath();
+    pts.forEach(([x, y], i) => i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))); g.stroke();
+  };
+  const via = (x, y, r = 0.05) => { g.strokeStyle = PAD; g.lineWidth = r * 0.9 * pxu; g.beginPath(); g.arc(X(x), Y(y), r * 0.75 * pxu, 0, Math.PI * 2); g.stroke(); };
+  const rect = (x0, y0, x1, y1, col) => { g.fillStyle = col; g.fillRect(X(x0), Y(y1), (x1 - x0) * pxu, (y1 - y0) * pxu); };
+  const nz = v => { const l = Math.hypot(v[0], v[1]) || 1; return [v[0] / l, v[1] / l]; };
+  const offsetPoly = (pts, off) => pts.map((p, i) => {
+    const a = pts[i - 1], b = pts[i + 1];
+    const n1 = a && nz([-(p[1] - a[1]), p[0] - a[0]]), n2 = b && nz([-(b[1] - p[1]), b[0] - p[0]]);
+    const n = n1 && n2 ? nz([n1[0] + n2[0], n1[1] + n2[1]]) : (n1 || n2 || [0, 0]);
+    const sc = n1 && n2 ? 1 / Math.max(n[0] * n1[0] + n[1] * n1[1], 0.4) : 1;
+    return [p[0] + n[0] * off * sc, p[1] + n[1] * off * sc];
+  });
+  const walk = (x, y, d, segs) => {      // orthogonal runs joined by short 45° jogs
+    const pts = [[x, y]];
+    for (let i = 0; i < segs; i++) {
+      const L = d % 2 ? rand(0.1, 0.35) : rand(0.3, 1.8), a = d * Math.PI / 4;
+      const nx = x + Math.cos(a) * L, ny = y + Math.sin(a) * L;
+      if (inKeep(nx, ny) || Math.abs(nx) > BOARD_W / 2 - 0.3 || Math.abs(ny) > BOARD_H / 2 - 0.3) break;
+      x = nx; y = ny; pts.push([x, y]); d = (d + (Math.random() < 0.5 ? 1 : 7)) % 8;
+    }
+    return pts;
+  };
+  const bundle = (pts, n) => { if (pts.length < 2) return;
+    for (let k = 0; k < n; k++) { const p = offsetPoly(pts, (k - (n - 1) / 2) * 0.065); poly(p, 0.022); via(...p[p.length - 1]); } };
+
+  // 1) traces hugging the bezel, peeling off outward
+  for (let ring = 0; ring < 7; ring++) {
+    const r = KEEP_R + 0.1 + ring * 0.075;
+    for (let k = 0, arcs = 1 + (Math.random() < 0.6); k < arcs; k++) {
+      const a0 = rand(0, Math.PI * 2), span = rand(0.5, 2.0), pts = [];
+      for (let s = 0; s <= 40; s++) { const a = a0 + span * s / 40; pts.push([Math.cos(a) * r, Math.sin(a) * r]); }
+      poly(pts, 0.024);
+      for (const a of [a0, a0 + span]) {
+        if (Math.random() < 0.25) continue;
+        const ex = Math.cos(a), ey = Math.sin(a), out = rand(0.3, 1.0) + (6 - ring) * 0.1;
+        const px = ex * (r + out), py = ey * (r + out);
+        const d = Math.abs(ex) > Math.abs(ey) ? (ex > 0 ? 0 : 4) : (ey > 0 ? 2 : 6);
+        const w = walk(px, py, d, 2 + (Math.random() * 3 | 0));
+        poly([[ex * r, ey * r], ...w], 0.024); via(...w[w.length - 1]);
+      }
+    }
+  }
+  take(-KEEP_R - 0.9, -KEEP_R - 0.9, KEEP_R + 0.9, KEEP_R + 0.9);
+
+  // 2) chips with pins, pads and fan-out traces
+  const chips = [], pins = [];
+  for (let tries = 0, made = 0; tries < 500 && made < 16; tries++) {
+    const quad = Math.random() < 0.45;
+    let w = quad ? rand(0.9, 1.5) : rand(0.9, 1.6), h = quad ? w : rand(0.45, 0.7);
+    if (!quad && Math.random() < 0.5) [w, h] = [h, w];
+    const x = rand(-BOARD_W / 2 + 1.5, BOARD_W / 2 - 1.5), y = rand(-BOARD_H / 2 + 1.5, BOARD_H / 2 - 1.5), m = 0.32;
+    if (Math.hypot(x, y) < 2.6 || !free(x - w / 2 - m, y - h / 2 - m, x + w / 2 + m, y + h / 2 + m)) continue;
+    take(x - w / 2 - m, y - h / 2 - m, x + w / 2 + m, y + h / 2 + m);
+    chips.push({ x, y, w, h, t: rand(0.1, 0.16) }); made++;
+    g.strokeStyle = SILK; g.lineWidth = 0.018 * pxu;
+    g.strokeRect(X(x - w / 2 - 0.2), Y(y + h / 2 + 0.2), (w + 0.4) * pxu, (h + 0.4) * pxu);
+    g.fillStyle = SILK; g.beginPath(); g.arc(X(x - w / 2 - 0.12), Y(y + h / 2 + 0.12), 0.03 * pxu, 0, 7); g.fill();
+    g.font = `${0.13 * pxu}px ui-monospace, monospace`; g.fillText('U' + made, X(x - w / 2 - 0.2), Y(y + h / 2 + 0.26));
+    const sides = quad ? [0, 1, 2, 3] : (w > h ? [1, 3] : [0, 2]);   // 0 right, 1 top, 2 left, 3 bottom
+    for (const sd of sides) {
+      const along = sd % 2 === 0 ? h : w, n = Math.max(2, Math.floor((along - 0.14) / 0.1));
+      const nx = [1, 0, -1, 0][sd], ny = [0, 1, 0, -1][sd];
+      for (let i = 0; i < n; i++) {
+        const o = (i - (n - 1) / 2) * 0.1;
+        const ex = sd % 2 === 0 ? x + nx * w / 2 : x + o, ey = sd % 2 === 0 ? y + o : y + ny * h / 2;
+        const px = ex + nx * 0.07, py = ey + ny * 0.07;
+        pins.push({ x: px, y: py, sd });
+        const pw = sd % 2 === 0 ? 0.17 : 0.055, ph = sd % 2 === 0 ? 0.055 : 0.17;
+        rect(px - pw / 2 + nx * 0.03, py - ph / 2 + ny * 0.03, px + pw / 2 + nx * 0.03, py + ph / 2 + ny * 0.03, PAD);
+        if (Math.random() < 0.55) {
+          const sx = px + nx * 0.12, sy = py + ny * 0.12, st = [sx + nx * rand(0.1, 0.45), sy + ny * rand(0.1, 0.45)];
+          const w2 = walk(...st, ([0, 2, 4, 6][sd] + (Math.random() < 0.5 ? 1 : 7)) % 8, 1 + (Math.random() * 4 | 0));
+          const all = [[sx, sy], ...w2]; poly(all, 0.02); via(...all[all.length - 1], 0.045);
+        }
+      }
+    }
+  }
+  // 3) bus bundles
+  for (let i = 0; i < 40; i++) {
+    const x = rand(-BOARD_W / 2 + 1, BOARD_W / 2 - 1), y = rand(-BOARD_H / 2 + 1, BOARD_H / 2 - 1);
+    if (!inKeep(x, y, 2.2)) bundle(walk(x, y, (Math.random() * 4 | 0) * 2, 3 + (Math.random() * 5 | 0)), 1 + (Math.random() * 5 | 0));
+  }
+  // 4) SMD parts and LEDs
+  const smds = [], leds = [];
+  const place = (w, h, minR) => {
+    for (let t = 0; t < 30; t++) {
+      const x = rand(-BOARD_W / 2 + 0.6, BOARD_W / 2 - 0.6), y = rand(-BOARD_H / 2 + 0.6, BOARD_H / 2 - 0.6);
+      if (Math.hypot(x, y) < minR || !free(x - w / 2 - 0.08, y - h / 2 - 0.08, x + w / 2 + 0.08, y + h / 2 + 0.08)) continue;
+      take(x - w / 2 - 0.08, y - h / 2 - 0.08, x + w / 2 + 0.08, y + h / 2 + 0.08); return [x, y];
+    }
+    return null;
+  };
+  // a few LEDs placed first, close to the eye, so their light reaches it
+  for (let i = 0; i < 6; i++) {
+    const a = i / 6 * Math.PI * 2 + rand(-0.3, 0.3), rr = rand(2.65, 3.4);
+    const x = Math.cos(a) * rr, y = Math.sin(a) * rr;
+    if (free(x - 0.17, y - 0.17, x + 0.17, y + 0.17)) { take(x - 0.17, y - 0.17, x + 0.17, y + 0.17); leds.push({ x, y }); }
+  }
+  for (let i = 0; i < 520; i++) {
+    const s = [0.16, 0.24, 0.3, 0.42][Math.random() * 4 | 0], rot = Math.random() < 0.5;
+    const w = rot ? s / 2 : s, h = rot ? s : s / 2, p = place(w, h, KEEP_R + 0.55); if (!p) continue;
+    const kind = Math.random() < 0.62 ? 'cap' : 'res';
+    smds.push({ x: p[0], y: p[1], w, h, rot, t: s * (kind === 'cap' ? 0.45 : 0.25), kind });
+    const e = s * 0.22;
+    if (rot) { rect(p[0] - w / 2, p[1] + h / 2 - e, p[0] + w / 2, p[1] + h / 2 + 0.02, PAD); rect(p[0] - w / 2, p[1] - h / 2 - 0.02, p[0] + w / 2, p[1] - h / 2 + e, PAD); }
+    else { rect(p[0] - w / 2 - 0.02, p[1] - h / 2, p[0] - w / 2 + e, p[1] + h / 2, PAD); rect(p[0] + w / 2 - e, p[1] - h / 2, p[0] + w / 2 + 0.02, p[1] + h / 2, PAD); }
+    if (Math.random() < 0.35) { const st = rot ? [p[0], p[1] + h / 2] : [p[0] + w / 2, p[1]];
+      const ww = walk(...st, rot ? 2 : 0, 1 + (Math.random() * 3 | 0)); poly(ww, 0.018); via(...ww[ww.length - 1], 0.04); }
+  }
+  for (let i = 0; i < 22; i++) { const p = place(0.18, 0.18, 3.2); if (p) leds.push({ x: p[0], y: p[1] }); }
+  for (const l of leds) {
+    rect(l.x - 0.11, l.y - 0.04, l.x - 0.05, l.y + 0.04, PAD); rect(l.x + 0.05, l.y - 0.04, l.x + 0.11, l.y + 0.04, PAD);
+    g.strokeStyle = SILK; g.lineWidth = 0.014 * pxu; g.beginPath(); g.arc(X(l.x), Y(l.y), 0.12 * pxu, 0, Math.PI * 2); g.stroke();
+  }
+  // 5) vias + labels
+  for (let i = 0; i < 220; i++) { const x = rand(-BOARD_W / 2, BOARD_W / 2), y = rand(-BOARD_H / 2, BOARD_H / 2);
+    if (!inKeep(x, y, 2.0) && free(x - .05, y - .05, x + .05, y + .05)) via(x, y, 0.045); }
+  g.fillStyle = SILK; g.font = `600 ${0.2 * pxu}px ui-monospace, monospace`;
+  g.fillText('SENTINEL // OCULAR CORE  EYE-01  REV C', X(2.3), Y(-2.75));
+  g.font = `${0.12 * pxu}px ui-monospace, monospace`;
+  g.fillText('CAUTION: OPTIC MODULE IS ALIVE', X(2.3), Y(-2.98));
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.NoColorSpace; tex.anisotropy = 8;
+  return { tex, chips, pins, smds, leds };
+}
+const pcb = buildPCB(HIGH ? 4096 : 2560);
+
+// Board material
+const bUV = vec2(positionLocal.x.div(BOARD_W).add(0.5), positionLocal.y.div(BOARD_H).add(0.5));
+const pcbS = texture(pcb.tex, bUV);
+const copper = pcbS.r, pad = pcbS.g, silk = pcbS.b;
+const grime = mx_fractal_noise_float(vec3(positionLocal.xy.mul(2.5), 3.0), 4, 2.0, 0.5).mul(0.5).add(0.5);
+const dRad = length(positionLocal.xy);
+const uPulseCol = uniform(new THREE.Color(0x3fe0ff)), uPulsePhase = uniform(0), uPulseGain = uniform(1);
+const pulse = pow(sin(dRad.mul(5.0).sub(uPulsePhase).add(mx_noise_float(vec3(positionLocal.xy.mul(0.6), uTime.mul(0.1))).mul(5.0))).mul(0.5).add(0.5), 18.0)
+  .mul(smoothstep(KEEP_R, KEEP_R + 0.4, dRad)).mul(float(1).sub(smoothstep(4.5, 8.0, dRad)));
+let boardCol = color(0x040504).mul(grime.mul(0.3).add(0.85));
+boardCol = mix(boardCol, color(0x8a4a1e), copper.mul(0.9));
+boardCol = mix(boardCol, color(0xbdb6a6), pad);
+boardCol = mix(boardCol, color(0x8e918a), silk.mul(0.75));
+const boardMat = new THREE.MeshPhysicalNodeMaterial();
+boardMat.colorNode = boardCol;
+boardMat.metalnessNode = max(pad.mul(0.9), copper.mul(0.3));
+boardMat.roughnessNode = mix(mix(float(0.45), float(0.38), copper), float(0.32), pad).add(grime.mul(0.12));
+boardMat.clearcoatNode = mix(float(0.18), float(0.4), max(copper, pad)); boardMat.clearcoatRoughness = 0.35;
+boardMat.specularIntensityNode = mix(float(0.3), float(1.0), max(copper, pad));   // matte-ish solder mask, shiny metal
+// Nervous system: ripples of light that run outward through the copper (blinks, saccades, startles)
+const RIPPLES = 6, ripples = [];
+let rippleEmis = vec3(0, 0, 0);
+for (let k = 0; k < RIPPLES; k++) {
+  const A = uniform(new THREE.Vector4(0, 0, -100, 0)), B = uniform(new THREE.Vector4(1, 0, 0, 4)), C = uniform(new THREE.Color());
+  ripples.push({ A, B, C });
+  const rel = positionLocal.xy.sub(A.xy), dd = length(rel), age = uTime.sub(A.z);
+  const x = dd.sub(age.mul(B.w)).div(0.3);
+  const ring = exp(x.mul(x).negate()).mul(exp(age.mul(-0.85))).mul(A.w);
+  const dirW = mix(float(1), smoothstep(0.3, 1.0, dot(rel.div(max(dd, 1e-3)), B.xy)), B.z);
+  rippleEmis = rippleEmis.add(C.mul(ring.mul(dirW)));
+}
+boardMat.emissiveNode = uPulseCol.mul(copper.mul(pulse).mul(2.2).mul(uPulseGain)).add(rippleEmis.mul(copper.add(pad.mul(0.35)).mul(3.2)));
+boardMat.normalNode = bumpMap(copper.add(pad.mul(0.6)).sub(silk.mul(0.2)), float(0.0025));
+const boardShape = new THREE.Shape();
+boardShape.moveTo(-BOARD_W / 2, -BOARD_H / 2); boardShape.lineTo(BOARD_W / 2, -BOARD_H / 2);
+boardShape.lineTo(BOARD_W / 2, BOARD_H / 2); boardShape.lineTo(-BOARD_W / 2, BOARD_H / 2);
+const hole = new THREE.Path(); hole.absarc(0, 0, 1.11, 0, Math.PI * 2, true); boardShape.holes.push(hole);
+const board = new THREE.Mesh(new THREE.ShapeGeometry(boardShape, 96), boardMat);
+board.receiveShadow = true; scene.add(board);
+
+// Components (instanced)
+const m4 = new THREE.Matrix4(), q0 = new THREE.Quaternion(), v0 = new THREE.Vector3(), s0 = new THREE.Vector3();
+const boxBase = new THREE.BoxGeometry(1, 1, 1).translate(0, 0, 0.5);
+function instanced(geo, mat, list, fn) {
+  const im = new THREE.InstancedMesh(geo, mat, Math.max(list.length, 1));
+  q0.identity();
+  list.forEach((it, i) => { fn(it, v0, s0); m4.compose(v0, q0, s0); im.setMatrixAt(i, m4); });
+  im.count = list.length; im.castShadow = HIGH; im.receiveShadow = HIGH; scene.add(im); return im;
+}
+instanced(boxBase, new THREE.MeshPhysicalNodeMaterial({ color: 0x121214, roughness: 0.55, clearcoat: 0.2, clearcoatRoughness: 0.5 }),
+  pcb.chips, (c, v, s) => { v.set(c.x, c.y, 0.02); s.set(c.w, c.h, c.t); });
+instanced(boxBase, new THREE.MeshStandardNodeMaterial({ color: 0xc8c4bc, metalness: 1, roughness: 0.3 }),
+  pcb.pins, (p, v, s) => { v.set(p.x, p.y, 0); p.sd % 2 === 0 ? s.set(0.15, 0.04, 0.035) : s.set(0.04, 0.15, 0.035); });
+const smdBody = (c, v, s) => { v.set(c.x, c.y, 0.005); c.rot ? s.set(c.w * 0.96, c.h * 0.62, c.t) : s.set(c.w * 0.62, c.h * 0.96, c.t); };
+instanced(boxBase, new THREE.MeshStandardNodeMaterial({ color: 0x8f7352, roughness: 0.6 }), pcb.smds.filter(s => s.kind === 'cap'), smdBody);
+instanced(boxBase, new THREE.MeshStandardNodeMaterial({ color: 0x18181a, roughness: 0.45 }), pcb.smds.filter(s => s.kind === 'res'), smdBody);
+const ends = [];
+pcb.smds.forEach(c => { const e = (c.rot ? c.h : c.w) * 0.2;
+  for (const sg of [-1, 1]) ends.push(c.rot ? { x: c.x, y: c.y + sg * (c.h / 2 - e / 2), w: c.w, h: e, t: c.t * 1.04 } : { x: c.x + sg * (c.w / 2 - e / 2), y: c.y, w: e, h: c.h, t: c.t * 1.04 }); });
+instanced(boxBase, new THREE.MeshStandardNodeMaterial({ color: 0xd4d0c8, metalness: 1, roughness: 0.28 }), ends, (c, v, s) => { v.set(c.x, c.y, 0.003); s.set(c.w, c.h, c.t); });
+
+// LEDs: 3 mm domes, colors driven per instance every frame
+const ledGeo = new THREE.LatheGeometry((() => {
+  const p = [new THREE.Vector2(0, 0), new THREE.Vector2(0.066, 0), new THREE.Vector2(0.066, 0.018), new THREE.Vector2(0.058, 0.022)];
+  for (let i = 0; i <= 10; i++) { const a = i / 10 * Math.PI / 2; p.push(new THREE.Vector2(0.058 * Math.cos(a), 0.1 + 0.058 * Math.sin(a))); }
+  return p; })(), 20).rotateX(Math.PI / 2);
+const ledMesh = instanced(ledGeo, new THREE.MeshBasicNodeMaterial({ color: 0xffffff }), pcb.leds, (l, v, s) => { v.set(l.x, l.y, 0); s.set(1, 1, 1); });
+ledMesh.castShadow = false;
+ledMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(pcb.leds.length, 1) * 3), 3);
+const ledLights = pcb.leds.map((l, i) => ({ i, d: Math.hypot(l.x, l.y) })).sort((a, b) => a.d - b.d).slice(0, HIGH ? 6 : 4)
+  .map(({ i }) => { const L = new THREE.PointLight(0xffffff, 0, 4, 2); L.position.set(pcb.leds[i].x, pcb.leds[i].y, 0.3); scene.add(L); return { L, i }; });
+const MOODS = {
+  cyber:   ['#18e6ff', '#ffa31a', '#18e6ff', '#ffb84d', '#3d7bff'],
+  rainbow: ['#ff2a4d', '#ff9a1a', '#f5ff2a', '#2aff6a', '#18e6ff', '#5a5aff', '#d24dff'],
+  alert:   ['#ff1a1a', '#ff4d1a', '#ffb31a', '#ff1a4d'],
+  calm:    ['#3dd6c6', '#4d9aff', '#8a7dff', '#2fe0a0'],
+};
+let mood = 'cyber';
+const ledState = pcb.leds.map(() => ({ c: new THREE.Color(), target: new THREE.Color(), next: rand(2, 10), k: 1,
+  mode: Math.random() < 0.45 ? 'breathe' : Math.random() < 0.6 ? 'blink' : 'flicker', rate: rand(0.3, 1.6), ph: rand(0, 10) }));
+const pickColor = s => s.target.set(MOODS[mood][Math.random() * MOODS[mood].length | 0]).convertSRGBToLinear();
+ledState.forEach(s => { pickColor(s); s.c.copy(s.target); });
+const tmpC = new THREE.Color();
+function updateLeds(t, dt) {
+  ledState.forEach((s, i) => {
+    if (t > s.next) { pickColor(s); s.next = t + rand(3, 12); }
+    s.c.lerp(s.target, 1 - Math.exp(-dt / 0.6));
+    if (s.mode === 'breathe') s.k = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(t * s.rate * 2 + s.ph), 2);
+    else if (s.mode === 'blink') s.k = Math.sin(t * s.rate * 3 + s.ph) > 0.2 ? 1 : 0.06;
+    else s.k = 0.6 + 0.4 * Math.sin(t * 23 + s.ph) * Math.sin(t * 7.3 + s.ph * 2);
+    const breath = 0.12 + 0.88 * Math.pow(0.5 + 0.5 * Math.sin(t * 0.9), 2);
+    s.k = THREE.MathUtils.lerp(s.k, breath, emo.sleepW) * emo.led + rippleAt(pcb.leds[i].x, pcb.leds[i].y, t) * 1.6;
+    tmpC.copy(s.c).lerp(v0c.set(0xff2020), emo.alarmW * 0.85);
+    if (emo.sleepW > 0.01) tmpC.lerp(v0c.set(0x2a4cff), emo.sleepW * 0.7);
+    s.out = s.out || new THREE.Color(); s.out.copy(tmpC);
+    ledMesh.setColorAt(i, tmpC.multiplyScalar(0.12 * emo.led + s.k * 3.2));
+  });
+  ledMesh.instanceColor.needsUpdate = true;
+  ledLights.forEach(({ L, i }) => { L.color.copy(ledState[i].out || ledState[i].c); L.intensity = ledState[i].k * 3.0; });
+}
+
+// =====================================================================
+// Bezel, screws, socket
+// =====================================================================
+const bezelGeo = new THREE.LatheGeometry([[1.1, -0.06], [1.1, 0.0], [1.035, 0.17], [1.04, 0.215], [1.09, 0.245], [1.36, 0.255], [1.43, 0.215], [1.47, 0.13], [1.48, 0.0]]
+  .reverse().map(([r, z]) => new THREE.Vector2(r, z)), 160).rotateX(Math.PI / 2);
+const bR = length(positionLocal.xy);
+const brushed = mx_noise_float(vec3(bR.mul(260.0), 0.0, 0.0)).mul(0.5).add(0.5);
+const bGrime = mx_fractal_noise_float(positionLocal.mul(6.0), 3, 2.0, 0.5).mul(0.5).add(0.5);
+const bezelMat = new THREE.MeshPhysicalNodeMaterial({ metalness: 1 });
+bezelMat.colorNode = mix(color(0x8a847c), color(0xb8b2a8), brushed).mul(mix(0.6, 1.0, bGrime));
+bezelMat.roughnessNode = float(0.3).add(brushed.mul(0.14)).add(float(1).sub(bGrime).mul(0.22));
+const bezel = new THREE.Mesh(bezelGeo, bezelMat); bezel.castShadow = HIGH; bezel.receiveShadow = HIGH; scene.add(bezel);
+const screwMat = new THREE.MeshStandardNodeMaterial({ color: 0x9a948a, metalness: 1, roughness: 0.4 });
+const recessMat = new THREE.MeshStandardNodeMaterial({ color: 0x050505, roughness: 0.8 });
+for (let i = 0; i < 6; i++) {
+  const a = i / 6 * Math.PI * 2 + Math.PI / 6, x = Math.cos(a) * 1.25, y = Math.sin(a) * 1.25;
+  const sc = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.068, 0.04, 28).rotateX(Math.PI / 2), screwMat);
+  sc.position.set(x, y, 0.27); sc.castShadow = HIGH; scene.add(sc);
+  const rc = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.01, 6).rotateX(Math.PI / 2), recessMat);
+  rc.position.set(x, y, 0.292); rc.rotation.z = a; scene.add(rc);
+}
+const socket = new THREE.Mesh(new THREE.CylinderGeometry(1.11, 1.0, 1.6, 64, 1, true).rotateX(Math.PI / 2),
+  new THREE.MeshStandardNodeMaterial({ color: 0x1c0605, roughness: 0.5, side: THREE.BackSide }));
+socket.position.z = -0.8; scene.add(socket);
+// Wet, fleshy seal where the eyeball meets the steel (like a conjunctival fold)
+const sealGeo = new THREE.LatheGeometry([[0.878, 0.172], [0.9, 0.188], [0.94, 0.198], [0.985, 0.2], [1.02, 0.192], [1.04, 0.17], [1.045, 0.15]]
+  .map(([r, z]) => new THREE.Vector2(r, z)), 160).rotateX(Math.PI / 2);
+const sealN = mx_fractal_noise_float(positionLocal.mul(18.0), 3, 2.0, 0.5);
+const sealV = pow(smoothstep(0.9, 1.0, float(1).sub(abs(mx_fractal_noise_float(positionLocal.mul(22.0).add(3.0), 3, 2.0, 0.5)))), 2.0);
+const sealMat = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide, sheen: 0.5, sheenRoughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.05 });
+sealMat.sheenColor = new THREE.Color(0xffc0b0);
+const sealR = smoothstep(0.885, 1.035, length(positionLocal.xy));
+sealMat.colorNode = mix(mix(color(0xd8b2a6), color(0x8a3a33), sealR), color(0x8a221d), sealV.mul(0.45)).mul(sealN.mul(0.1).add(0.94))
+  .mul(mix(float(1), float(0.45), sealR.mul(sealR)));
+sealMat.roughnessNode = float(0.28).add(sealN.mul(0.08));
+const seal = new THREE.Mesh(sealGeo, sealMat); seal.receiveShadow = HIGH; scene.add(seal);
+
+// =====================================================================
+// The eye
+// =====================================================================
+const EYE_Z = -0.3, LIMBUS_R = 0.5, CORNEA_C = 0.3888, CORNEA_R = 0.6912, IRIS_Z = 0.80, IRIS_R = 0.49;
+const smax = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.max(a, b) + h * h * k * 0.25; };
+function eyeSurfaceR(v) {
+  if (v.z <= 0) return 1;
+  const dc = v.z * CORNEA_C, t = dc + Math.sqrt(Math.max(dc * dc - CORNEA_C * CORNEA_C + CORNEA_R * CORNEA_R, 0));
+  return smax(1, t, 0.035);
+}
+function buildEyeGeometry(seg) {
+  const g = new THREE.SphereGeometry(1, seg, Math.round(seg * 0.75)).rotateX(Math.PI / 2);
+  const p = g.attributes.position, v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i).normalize(); v.multiplyScalar(eyeSurfaceR(v)); p.setXYZ(i, v.x, v.y, v.z); }
+  g.computeVertexNormals(); return g;
+}
+const U = {
+  pupil: uniform(0.2), seed: uniform(new THREE.Vector3(3.1, 7.7, 1.3)), collar: uniform(0.33), crypts: uniform(0.7), redness: uniform(0.45),
+  cOuter: uniform(new THREE.Color()), cInner: uniform(new THREE.Color()), cLight: uniform(new THREE.Color()), cDark: uniform(new THREE.Color()),
+};
+const IRISES = {
+  Hazel: ['#66733f', '#b88a3c'], Blue: ['#5a87b4', '#9a9c70'], Green: ['#4e8a4a', '#b08a3a'], Brown: ['#55301a', '#2e1508'],
+  Grey: ['#7d8994', '#9a9782'], Amber: ['#b06a1c', '#d99430'], Sentinel: ['#2fb8d8', '#ffae2a'], Violet: ['#5b4fb4', '#c08a3a'],
+};
+const hex = c => '#' + c.getHexString();
+function setIrisColors(outer, inner, name) {
+  const o = new THREE.Color(outer), i = new THREE.Color(inner);
+  U.cOuter.value.copy(o).convertSRGBToLinear(); U.cInner.value.copy(i).convertSRGBToLinear();
+  U.cLight.value.copy(o).lerp(new THREE.Color(0xf4f0e6), 0.5).convertSRGBToLinear();
+  U.cDark.value.copy(o).multiplyScalar(0.28).convertSRGBToLinear();
+  $('pkOuter').value = hex(o); $('pkInner').value = hex(i); $('irisName').textContent = name || 'Custom';
+  document.querySelectorAll('.sw').forEach(s => s.classList.toggle('on', s.dataset.n === name));
+  try { localStorage.setItem('sentinelEyeIris', JSON.stringify([hex(o), hex(i), name || 'Custom'])); } catch {}
+}
+function newIris() { U.seed.value.set(rand(0, 100), rand(0, 100), rand(0, 100)); U.collar.value = rand(0.27, 0.38); U.crypts.value = rand(0.35, 1.0); }
+
+// --- Eye shader (TSL): analytic corneal refraction onto a procedural iris ---
+const P = positionLocal, N = normalize(normalLocal);
+const V = normalize(P.sub(modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz));
+const radial = length(P.xy), front = smoothstep(0.55, 0.7, P.z);
+const corneaMask = float(1).sub(smoothstep(LIMBUS_R - 0.03, LIMBUS_R + 0.015, radial)).mul(front);
+const Vr = refract(V, N, 1 / 1.376);
+const hit = P.add(Vr.mul(float(IRIS_Z).sub(P.z).div(min(Vr.z, -0.05))));
+const uWobble = uniform(new THREE.Vector2()), uLightLocal = uniform(new THREE.Vector3(0.4, 0.5, 0.75)), uKeyLevel = uniform(1), uKeyDirW = uniform(new THREE.Vector3(0.4, 0.5, 0.75));
+const q = hit.xy.add(uWobble), r = length(q), cs = q.div(max(r, 1e-4)), pr = U.pupil, S = U.seed;
+const u = clamp(r.sub(pr).div(float(IRIS_R).sub(pr)), 0, 1);       // 0 at pupil edge → 1 at limbus
+const rot = (v, a) => vec2(v.x.mul(cos(a)).sub(v.y.mul(sin(a))), v.x.mul(sin(a)).add(v.y.mul(cos(a))));
+const wav = mx_noise_float(vec3(cs.mul(3.0), u.mul(2.0)).add(S)).mul(0.3);
+const csA = rot(cs, u.mul(0.32).add(wav.mul(0.12))), csB = rot(cs, u.mul(-0.32).add(wav.mul(0.12)));   // two crossing fibre families
+const fA = mx_fractal_noise_float(vec3(csA.mul(36.0), u.mul(2.2)).add(S), 2, 2.0, 0.5);
+const fB = mx_fractal_noise_float(vec3(csB.mul(36.0), u.mul(2.2)).add(S.yzx), 2, 2.0, 0.5);
+const radialF = pow(float(1).sub(abs(mx_fractal_noise_float(vec3(cs.mul(58.0), u.mul(1.6)).add(S.zxy), 2, 2.0, 0.5))), 6.0);
+const strands = max(max(pow(float(1).sub(abs(fA)), 6.0), pow(float(1).sub(abs(fB)), 6.0)).mul(0.75), radialF);
+const coarse = smoothstep(-0.6, 0.6, mx_fractal_noise_float(vec3(cs.mul(16.0), u.mul(2.0)).add(S.zxy), 3, 2.0, 0.5));
+const spikes = mx_noise_float(vec3(cs.mul(22.0), 0.5).add(S)).mul(0.11).add(mx_noise_float(vec3(cs.mul(7.0), 1.5).add(S)).mul(0.06));
+const innerMix = smoothstep(U.collar.add(spikes).sub(0.08), U.collar.add(spikes).add(0.1), u);   // starburst
+const collarD = u.sub(U.collar.add(spikes.mul(0.6)));
+const collar = exp(collarD.mul(collarD).div(-0.0009)).mul(mx_noise_float(vec3(cs.mul(26.0), 5.0).add(S)).mul(0.5).add(0.55));
+const wor = mx_worley_noise_float(vec3(cs.mul(8.5), u.mul(4.5)).add(S), 1.0);
+const crypt = smoothstep(0.42, 0.12, wor).mul(smoothstep(0.12, 0.3, u)).mul(float(1).sub(smoothstep(0.55, 0.8, u))).mul(U.crypts);
+const furrow = smoothstep(0.55, 0.9, u).mul(pow(abs(sin(u.mul(42.0).add(mx_noise_float(vec3(cs.mul(4.0), 1.0).add(S)).mul(3.0)))), 10.0)).mul(0.45);
+const burst = smoothstep(0.35, 0.8, mx_noise_float(vec3(cs.mul(34.0), u.mul(1.2)).add(S.zxy)).mul(0.5).add(0.5)).mul(float(1).sub(smoothstep(0.0, 0.65, u)));
+let iris = mix(mix(U.cOuter, U.cInner, 0.8), U.cOuter, clamp(innerMix.sub(burst.mul(0.7)), 0, 1));
+iris = iris.mul(mix(0.5, 1.1, coarse)).mul(mix(0.75, 1.0, innerMix));
+iris = mix(iris, mix(U.cLight, U.cInner.mul(1.1), float(1).sub(innerMix).mul(0.5)), clamp(strands.mul(0.45).add(collar.mul(0.25)), 0, 1));
+iris = iris.mul(mix(0.6, 1.0, smoothstep(0.0, 0.2, u)));
+iris = mix(iris, U.cDark, crypt.mul(0.8));
+iris = mix(iris, U.cDark, furrow);
+iris = mix(iris, U.cDark.mul(0.45), smoothstep(0.8, 1.0, u).mul(0.95));
+const ruff = float(1).sub(smoothstep(0.0, 0.045, u)).mul(mx_noise_float(vec3(cs.mul(40.0), 2.0)).mul(0.3).add(0.85));
+iris = mix(iris, color(0x1a0d06), ruff.mul(0.9));
+// Light the cornea focuses into a bright crescent on the far side of the iris, with the limbus shading the near side
+const Ld = normalize(uLightLocal.xy.add(vec2(1e-4, 0.0)));
+const obl = clamp(length(uLightLocal.xy), 0, 1).mul(smoothstep(-0.2, 0.3, uLightLocal.z)).mul(uKeyLevel);
+const alignL = dot(cs, Ld);
+const caustic = float(1).sub(smoothstep(-0.95, -0.35, alignL)).mul(smoothstep(0.42, 0.78, u)).mul(float(1).sub(smoothstep(0.9, 1.0, u))).mul(obl);
+const rimShadow = smoothstep(0.2, 0.9, alignL).mul(smoothstep(0.65, 1.0, u)).mul(obl);
+const causticGlow = iris.mul(caustic).mul(color(0xfff1e4)).mul(2.4);          // focused light adds its own glow
+iris = iris.mul(float(1).sub(rimShadow.mul(0.45)));
+// Relief: a height field from the stroma, lit with screen-space derivatives so the fibres look sculpted
+const irisH = coarse.mul(0.4).add(collar.mul(0.55)).sub(crypt.mul(0.75)).add(strands.mul(0.18)).sub(furrow.mul(0.3)).mul(0.0045);
+const vSx = dFdx(positionView), vSy = dFdy(positionView), vN = normalize(normalView);
+const rR1 = cross(vSy, vN), rR2 = cross(vN, vSx), fDet = dot(vSx, rR1);
+const vGrad = sign(fDet).mul(dFdx(irisH).mul(rR1).add(dFdy(irisH).mul(rR2)));
+const nRelief = normalize(abs(fDet).mul(vN).sub(vGrad));
+const lv = normalize(cameraViewMatrix.mul(vec4(uKeyDirW, 0)).xyz);
+const relief = clamp(dot(nRelief, lv).div(max(dot(vN, lv), 0.2)), 0.45, 1.6);
+iris = iris.mul(mix(float(1), relief, 0.85));
+iris = mix(vec3(0.003, 0.003, 0.004), iris, smoothstep(pr.sub(0.004), pr.add(0.004), r));
+iris = select(r.greaterThan(IRIS_R + 0.01), U.cDark.mul(0.25), iris);
+const warp = vec3(mx_noise_float(P.mul(2.0).add(S)), mx_noise_float(P.mul(2.0).add(S.yzx)), 0).mul(0.35);
+const ridge1 = float(1).sub(abs(mx_fractal_noise_float(P.mul(3.2).add(warp).add(S), 5, 2.0, 0.5)));
+const ridge2 = float(1).sub(abs(mx_fractal_noise_float(P.mul(7.5).add(warp.mul(2.0)).add(S.zxy), 4, 2.0, 0.5)));
+const vMain = pow(smoothstep(0.9, 1.0, ridge1), 2.0).mul(smoothstep(-0.1, 0.35, mx_noise_float(P.mul(1.3).add(S.zxy))));
+const vFine = pow(smoothstep(0.93, 1.0, ridge2), 2.0).mul(0.55).mul(smoothstep(0.0, 0.4, mx_noise_float(P.mul(2.1).add(S))));
+const periphery = smoothstep(0.9, 0.4, P.z);
+const vessels = clamp(vMain.add(vFine).mul(periphery).mul(U.redness.mul(1.8).add(0.15)), 0, 1);
+let sclera = mix(color(0xd9cfc2), color(0xc8a89a), smoothstep(0.65, 0.1, P.z));
+sclera = sclera.mul(mx_fractal_noise_float(P.mul(9.0).add(S), 3, 2.0, 0.5).mul(0.06).add(0.97));
+sclera = mix(sclera, color(0xdcaea2), U.redness.mul(0.7).mul(periphery));
+sclera = mix(sclera, color(0x8a1c18), vessels.mul(0.9));
+sclera = mix(sclera, color(0x8f8a88), smoothstep(LIMBUS_R + 0.06, LIMBUS_R, radial).mul(front).mul(0.35));
+const limbalHaze = smoothstep(LIMBUS_R - 0.05, LIMBUS_R, radial).mul(corneaMask).mul(0.3);
+const socketAO = smoothstep(-0.35, 0.3, positionWorld.z);
+// Your reflection: the reflected view ray is mapped into the webcam image (the webcam sits where the viewer is)
+const REFL_TAN = 2 * Math.tan(THREE.MathUtils.degToRad(31));
+const uRefl = uniform(0), uVidAsp = uniform(0.75);
+const blackTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1); blackTex.needsUpdate = true;
+const Vw = normalize(positionWorld.sub(cameraPosition)), Nw = normalize(normalWorld);
+const Rw = reflect(Vw, Nw), rz = max(Rw.z, 0.06);
+const ruv = vec2(float(0.5).sub(Rw.x.div(rz).div(REFL_TAN)), float(0.5).add(Rw.y.div(rz).div(uVidAsp.mul(REFL_TAN))));
+const reflTaps = [[0, 0], [0.009, 0], [-0.009, 0], [0, 0.009], [0, -0.009]].map(([a, b]) => texture(blackTex, ruv.add(vec2(a, b))));
+const reflCol = reflTaps.reduce((acc, n) => acc.add(n.rgb), vec3(0, 0, 0)).mul(0.2);
+const inFov = smoothstep(1.0, 0.45, length(ruv.sub(0.5).mul(vec2(2.0, 2.0)))).mul(smoothstep(0.0, 0.3, Rw.z));
+const fres = float(0.06).add(pow(float(1).sub(max(dot(Vw.negate(), Nw), 0)), 5.0).mul(0.94));
+const eyeMat = new THREE.MeshPhysicalNodeMaterial();
+eyeMat.colorNode = mix(mix(sclera, iris.mul(1.25), corneaMask), color(0x9aa3ad), limbalHaze).mul(socketAO.mul(0.9).add(0.1));
+// Living tear film: glossiest right after a blink, dulling and breaking up in patches the longer it goes without one
+const uWet = uniform(1);
+const dryness = float(1).sub(uWet);
+const breakup = smoothstep(0.6, 0.8, mx_noise_float(P.mul(7.0).add(S.zxy))).mul(smoothstep(0.45, 0.95, dryness));
+eyeMat.roughnessNode = mix(float(0.3).add(dryness.mul(0.08)), float(0.02).add(dryness.mul(0.035)).add(breakup.mul(0.13)), corneaMask);
+eyeMat.metalness = 0; eyeMat.ior = 1.376;
+eyeMat.clearcoatNode = float(1).sub(corneaMask).mul(mix(float(1), float(0.65), dryness));
+eyeMat.clearcoatRoughnessNode = mix(float(0.03), float(0.12), dryness).add(breakup.mul(0.1));
+eyeMat.emissiveNode = reflCol.mul(fres).mul(inFov).mul(uRefl).mul(mix(0.3, 1.0, corneaMask)).mul(socketAO).mul(1.5)
+  .add(causticGlow.mul(corneaMask).mul(select(r.greaterThan(IRIS_R), float(0), float(1))));
+const eyeCenter = new THREE.Vector3(0, 0, EYE_Z);
+const eye = new THREE.Group(); eye.position.copy(eyeCenter); scene.add(eye);
+const eyeMesh = new THREE.Mesh(buildEyeGeometry(HIGH ? 192 : 112), eyeMat);
+eyeMesh.receiveShadow = HIGH; eye.add(eyeMesh);
+
+// =====================================================================
+// Eyelids with lashes: they rest behind the bezel and sweep across to blink
+// =====================================================================
+const LID_R = 1.125, LIP = 0.12;
+function buildLid(upper) {
+  const nB = 72, nA = 40, sg = upper ? 1 : -1, R0 = upper ? LID_R : LID_R - 0.006, pos = [], lip = [], aa = [], idx = [];
+  for (let i = 0; i <= nA; i++) {
+    const s = i / nA, a = s < 0.35 ? LIP * s / 0.35 : LIP + (s - 0.35) / 0.65 * (Math.PI * 0.7 - LIP);
+    for (let j = 0; j <= nB; j++) {
+      const b = (-0.5 + j / nB) * Math.PI * 0.985;
+      const rIn = eyeSurfaceR(new THREE.Vector3(Math.sin(b), 0, Math.cos(b))) + 0.014;
+      let rr, lp;
+      if (a < LIP) { const k = a / LIP; rr = rIn + (R0 - rIn) * Math.sin(k * Math.PI / 2); lp = 1 - k * 0.5; }
+      else { rr = R0; lp = Math.max(0, 0.5 - (a - LIP) * 4); }
+      const al = sg * a;
+      pos.push(rr * Math.sin(b), rr * Math.cos(b) * Math.sin(al), rr * Math.cos(b) * Math.cos(al)); lip.push(lp); aa.push(a);
+    }
+  }
+  for (let i = 0; i < nA; i++) for (let j = 0; j < nB; j++) { const k = i * (nB + 1) + j; idx.push(k, k + 1, k + nB + 1, k + 1, k + nB + 2, k + nB + 1); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('lip', new THREE.Float32BufferAttribute(lip, 1));
+  g.setAttribute('lidA', new THREE.Float32BufferAttribute(aa, 1));
+  g.setIndex(idx); g.computeVertexNormals(); return g;
+}
+const lipA = attribute('lip', 'float'), lidA = attribute('lidA', 'float');
+const skinN = mx_fractal_noise_float(positionLocal.mul(14.0), 3, 2.0, 0.5);
+const wrinkle = pow(abs(sin(lidA.mul(70.0).add(skinN.mul(2.5)))), 6.0).mul(smoothstep(0.15, 0.3, lidA)).mul(0.25);
+const lidMat = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide, sheen: 0.4, sheenRoughness: 0.5 });
+lidMat.sheenColor = new THREE.Color(0xffc8b8);
+lidMat.colorNode = mix(color(0xb07c6c).mul(skinN.mul(0.12).add(0.95)).mul(float(1).sub(wrinkle)), color(0xa45a54), lipA)
+  .mul(smoothstep(-0.55, 0.15, positionWorld.z).mul(0.92).add(0.08));
+lidMat.roughnessNode = mix(float(0.55), float(0.1), lipA);
+lidMat.clearcoatNode = lipA.mul(1.0); lidMat.clearcoatRoughness = 0.04;
+const lashMat = new THREE.MeshStandardNodeMaterial({ color: 0x1a110c, roughness: 0.55 });
+const lids = {};
+for (const upper of [true, false]) {
+  const pivot = new THREE.Group(); pivot.position.copy(eyeCenter); scene.add(pivot);
+  const mesh = new THREE.Mesh(buildLid(upper), lidMat); mesh.castShadow = HIGH; mesh.receiveShadow = HIGH; pivot.add(mesh);
+  // curled lashes, grouped in small clumps whose tips lean together
+  const clumps = upper ? 32 : 20, per = upper ? 4 : 3, n = clumps * per;
+  const lashGeo = new THREE.ConeGeometry(0.0058, 1, 5, 8).translate(0, 0.5, 0);
+  { const p = lashGeo.attributes.position, curl = upper ? 0.075 : 0.035;
+    for (let k = 0; k < p.count; k++) { const yy = p.getY(k); p.setZ(k, p.getZ(k) + curl * yy * yy); } lashGeo.computeVertexNormals(); }
+  const lash = new THREE.InstancedMesh(lashGeo, lashMat, n);
+  const sg = upper ? 1 : -1, bx = new THREE.Vector3(), by = new THREE.Vector3(), bz = new THREE.Vector3(), cd = new THREE.Vector3();
+  let idx = 0;
+  for (let c = 0; c < clumps; c++) {
+    const bc = (-0.5 + (c + 0.5 + rand(-0.25, 0.25)) / clumps) * 2.25, al = sg * LIP * 0.9;
+    cd.set(rand(-0.12, 0.12), rand(-0.08, 0.08), rand(-0.08, 0.08));
+    const lenC = (upper ? 0.25 : 0.13) * (0.62 + 0.38 * Math.cos(bc * 0.9)) * rand(0.85, 1.12);
+    for (let k = 0; k < per; k++, idx++) {
+      const b = bc + rand(-0.018, 0.018);
+      const nrm = new THREE.Vector3(Math.sin(b), Math.cos(b) * Math.sin(al), Math.cos(b) * Math.cos(al));
+      const tang = new THREE.Vector3(0, Math.cos(al), -Math.sin(al)).multiplyScalar(sg);
+      by.copy(nrm).addScaledVector(tang, upper ? 0.62 : 0.45).add(cd).add(v0.set(rand(-.03, .03), rand(-.03, .03), rand(-.03, .03))).normalize();
+      bz.copy(tang).addScaledVector(by, -tang.dot(by)).normalize();      // curl away from the lid edge
+      bx.crossVectors(by, bz);
+      m4.makeBasis(bx, by, bz).scale(v0.set(1, lenC * rand(0.85, 1.1), 1)).setPosition(nrm.multiplyScalar(LID_R - 0.01));
+      lash.setMatrixAt(idx, m4);
+    }
+  }
+  mesh.add(lash); lids[upper ? 'up' : 'lo'] = mesh;
+}
+const LID_OPEN = 1.78, LID_MEET = -0.2;
+const lidBase = { up: LID_OPEN, lo: -LID_OPEN };     // resting lid edges (radians), set by the mood engine
+function setLids(b) {
+  const elev = Math.asin(THREE.MathUtils.clamp(gaze.y, -1, 1)) * 0.75;     // lids follow the eye up and down
+  const up = Math.min(lidBase.up + (lidBase.up < 1.2 && lidBase.up > 0.05 ? elev : 0), LID_OPEN), lo = Math.max(lidBase.lo + (lidBase.lo > -1.2 && lidBase.lo < -0.3 ? elev : 0), -LID_OPEN);
+  lids.up.rotation.x = -THREE.MathUtils.lerp(Math.max(up, LID_MEET + 0.012), LID_MEET + 0.012, b);
+  lids.lo.rotation.x = -THREE.MathUtils.lerp(Math.min(lo, LID_MEET - 0.012), LID_MEET - 0.012, Math.pow(b, 1.6));
+}
+
+// =====================================================================
+// Post: bloom so LEDs and speculars glow
+// =====================================================================
+const pipeline = new THREE.RenderPipeline(renderer);
+const sceneColor = pass(scene, camera).getTextureNode('output');
+// soft vignette: the board falls off into shadow toward the edges so the eye and LEDs carry the frame
+const vignette = mix(float(1), float(0.22), smoothstep(0.22, 0.9, length(screenUV.sub(0.5).mul(vec2(1.25, 1.0)))));
+pipeline.outputNode = sceneColor.add(bloom(sceneColor, HIGH ? 0.55 : 0.45, 0.45, 0.95)).mul(vignette);
+
+// =====================================================================
+// Behaviour: pupil, blinking, gaze
+// =====================================================================
+const state = { light: 0.55, pupilMode: 'auto', pupilManual: 0.45, flash: 0, gazeMode: 'follow',
+  lastPointerMove: -10, pointer: new THREE.Vector2(0, 0), blinkRate: 0.5, nearness: 0, pointerSpeed: 0 };
+const stimHist = []; let pupilR = 0.2;
+const effectiveLight = () => (track.on && track.useRoom && track.lightReady) ? track.light : state.light;
+function updatePupil(t, dt) {
+  const stim = effectiveLight() + state.flash * 1.2;
+  stimHist.push([t, stim]);
+  while (stimHist.length > 2 && stimHist[1][0] < t - 0.22) stimHist.shift();       // ~200 ms reflex latency
+  const s = clamp01(stimHist[0][1], 0, 1.6) / 1.6;
+  let target = state.pupilMode === 'auto' ? 0.085 + 0.245 * Math.pow(1 - s, 1.4) - state.nearness * 0.04 : 0.085 + 0.245 * state.pupilManual;
+  if (state.pupilMode === 'auto') target += emo.pupil;                             // interest dilates, wariness narrows
+  target += Math.sin(t * 2.1) * 0.003 + Math.sin(t * 0.77 + 1.3) * 0.005;           // hippus
+  pupilR += (target - pupilR) * (1 - Math.exp(-dt / (target < pupilR ? 0.28 : 1.4)));  // constrict fast, dilate slow
+  U.pupil.value = Math.max(pupilR, 0.07);
+  $('pupilVal').textContent = (state.pupilMode === 'auto' ? 'auto · ' : '') + (pupilR / IRIS_R * 12).toFixed(1) + ' mm';
+}
+let blinkT = -1, nextBlink = 1.5, blinkAmt = 0, doubleBlink = false, blinkRippled = false, lastBlinkEnd = 0;
+function triggerBlink(t, delay = 0) { if (blinkT < 0) { blinkT = t + delay; doubleBlink = Math.random() < 0.15; } }
+function updateBlink(t) {
+  if (blinkT < 0 && t > nextBlink && state.blinkRate > 0.01 && emo.p.blinkMul > 0) triggerBlink(t);
+  if (blinkT < 0 && t - lastBlinkEnd > 9 && emo.p.blinkMul > 0 && state.blinkRate > 0.01 && Math.random() < 0.01) triggerBlink(t);   // drying out: urge to blink
+  if (blinkT >= 0 && t >= blinkT) {
+    const e = t - blinkT, sd = emo.p.blinkDur, C = 0.075 * sd, H = 0.045 * sd, O = 0.17 * sd;
+    if (!blinkRippled) { blinkRippled = true; if (emo.cur !== 'asleep') emitRipple(0, 0, 1, 0, 0, 0.9, emo.col, 3.6); }
+    if (e < C) blinkAmt = Math.pow(e / C, 1.6);
+    else if (e < C + H) blinkAmt = 1;
+    else if (e < C + H + O) blinkAmt = 1 - Math.pow((e - C - H) / O, 0.7);
+    else {
+      blinkAmt = 0; blinkT = -1; blinkRippled = false; lastBlinkEnd = t;
+      if (doubleBlink) { doubleBlink = false; blinkT = t + 0.09; }
+      nextBlink = t + THREE.MathUtils.lerp(14, 1.6, state.blinkRate) * rand(0.4, 1.6) / Math.max(emo.p.blinkMul, 0.05);
+    }
+  } else if (blinkT < 0) blinkAmt = 0;
+  if (state.blinkHold != null) blinkAmt = state.blinkHold;
+  setLids(blinkAmt);
+}
+const gaze = new THREE.Vector3(0, 0, 1), want = new THREE.Vector3(0, 0, 1);
+const FWD = new THREE.Vector3(0, 0, 1), tmp = new THREE.Vector3(), ray = new THREE.Raycaster();
+const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -3.5);
+let saccade = null, nextMicro = 0, wanderAt = 0, lastSaccRipple = 0;
+const wob = { p: new THREE.Vector2(), v: new THREE.Vector2() }, v2 = new THREE.Vector2();
+function updateWobble(dt) {                                             // damped spring, ~7 Hz
+  const w = 2 * Math.PI * 7, z = 0.18, n = Math.ceil(dt / 0.004), h = dt / n;
+  for (let i = 0; i < n; i++) { wob.v.x += (-w * w * wob.p.x - 2 * z * w * wob.v.x) * h; wob.v.y += (-w * w * wob.p.y - 2 * z * w * wob.v.y) * h; wob.p.addScaledVector(wob.v, h); }
+  uWobble.value.copy(wob.p);
+}
+const wanderDir = new THREE.Vector3(0, 0, 1), micro = new THREE.Vector3(), MAX_ANGLE = THREE.MathUtils.degToRad(40);
+function clampDir(d) {
+  if (d.angleTo(FWD) > MAX_ANGLE) { tmp.copy(d).projectOnPlane(FWD).normalize(); d.copy(FWD).multiplyScalar(Math.cos(MAX_ANGLE)).addScaledVector(tmp, Math.sin(MAX_ANGLE)); }
+  return d;
+}
+const lookAtPoint = p => want.copy(p).sub(eyeCenter).normalize();
+const isLocked = t => track.on ? track.kind === 'person' : (state.gazeMode === 'follow' && t - state.lastPointerMove < 5);
+function computeWant(t) {
+  let mode = state.gazeMode;
+  if (track.on) mode = track.kind ? 'track' : 'wander';
+  else if (mode === 'follow' && t - state.lastPointerMove > 5) mode = 'wander';
+  if (mode === 'track') lookAtPoint(track.kind === 'person' ? socialTarget(t) : track.world);
+  else if (mode === 'follow') { ray.setFromCamera(state.pointer, camera); if (ray.ray.intersectPlane(plane, tmp)) lookAtPoint(tmp); }
+  else if (mode === 'you') lookAtPoint(camera.position);
+  else {
+    if (t > wanderAt) {
+      if (Math.random() < 0.3) wanderDir.copy(camera.position).sub(eyeCenter).normalize();
+      else wanderDir.set(rand(-0.6, 0.6), rand(-0.4, 0.4), 1).normalize();
+      wanderAt = t + rand(0.7, 3.0);
+    }
+    want.copy(wanderDir);
+  }
+  if (emo.cur === 'asleep') want.set(Math.sin(t * 0.13) * 0.08, 0.3, 1).normalize();                  // rolled up under closed lids
+  else if (emo.cur === 'drowsy') want.lerp(v0.set(want.x * 0.5, -0.12, 1).normalize(), 0.5).normalize();  // heavy, drifting down
+  if (t < emo.dartsUntil) {                                                                       // startled / waking: quick looks around
+    if (t > emo.dartAt) { emo.dartDir.set(rand(-0.75, 0.75), rand(-0.45, 0.45), 1).normalize(); emo.dartAt = t + rand(0.12, 0.28); }
+    want.copy(emo.dartDir);
+  } else if ((emo.cur === 'curious' || emo.cur === 'calm') && !(track.on && track.kind === 'person')) {
+    // locked on someone: watch intently; only a rare, brief break of eye contact when calm
+    const locked = isLocked(t);
+    if (t > emo.glanceAt) {
+      const allow = !locked || emo.cur === 'calm';
+      if (allow) { emo.glanceUntil = t + (locked ? rand(0.18, 0.32) : rand(0.25, 0.6)); emo.glanceDir.set(rand(-0.5, 0.5), rand(-0.3, 0.3), 1).normalize(); }
+      emo.glanceAt = t + (locked ? rand(12, 20) : emo.cur === 'curious' ? rand(1.6, 3.5) : rand(4, 9));
+    }
+    if (t < emo.glanceUntil) want.copy(emo.glanceDir);
+  }
+  if (blinkAmt > 0.3) want.lerp(FWD, 0.5).normalize();
+  clampDir(want);
+}
+function updateGaze(t, dt) {
+  computeWant(t);
+  const err = gaze.angleTo(want);
+  const locked = isLocked(t), fsac = social.forceSacc;
+  if (!saccade) social.forceSacc = false;
+  if (!saccade && (err > THREE.MathUtils.degToRad(locked ? 7 : 2.5) || (fsac && err > THREE.MathUtils.degToRad(0.6)))) {
+    saccade = { start: t + (emo.cur === 'startled' ? rand(0.04, 0.08) : rand(0.1, 0.18)), from: gaze.clone(), to: want.clone(), dur: 0.025 + err * 0.12, big: err > 0.09 };
+  }
+  if (saccade && saccade.big && t >= saccade.start && t - lastSaccRipple > 0.22 && emo.cur !== 'asleep') {   // fire a pulse the way it looked
+    lastSaccRipple = t; saccade.big = false;
+    const dx = saccade.to.x, dy = saccade.to.y, l = Math.hypot(dx, dy) || 1;
+    emitRipple(dx / l * 1.55, dy / l * 1.55, dx / l, dy / l, 0.9, THREE.MathUtils.clamp(err * 5, 0.5, 1.3), emo.col, 5);
+  }
+  if (saccade) {
+    if (t >= saccade.start) {
+      saccade.to.copy(want);
+      const k = Math.min((t - saccade.start) / saccade.dur, 1);
+      gaze.copy(saccade.from).lerp(saccade.to, 1 - Math.pow(1 - k, 3)).normalize();
+      if (k >= 1) {                                                      // the iris keeps going a hair, then settles
+        const imp = Math.min(gaze.angleTo(saccade.from) * 0.55, 0.2);
+        wob.v.addScaledVector(v2.set(saccade.to.x - saccade.from.x, saccade.to.y - saccade.from.y).normalize(), imp);
+        saccade = null;
+      }
+    }
+  } else gaze.lerp(want, 1 - Math.exp(-dt / (emo.cur === 'drowsy' ? 0.4 : locked ? 0.06 : 0.09))).normalize();   // smooth pursuit
+  if (t > nextMicro) { micro.set(rand(-.5, .5), rand(-.5, .5), 0).multiplyScalar(0.012); nextMicro = t + rand(0.4, 1.3); }
+  tmp.copy(gaze).add(micro);
+  tmp.x += Math.sin(t * 61) * 0.0007 + Math.sin(t * 83) * 0.0005; tmp.y += Math.cos(t * 71) * 0.0007;
+  eye.quaternion.setFromUnitVectors(FWD, tmp.normalize());
+}
+
+// =====================================================================
+// Mood engine: asleep · drowsy · waking · calm · curious · startled · suspicious
+// =====================================================================
+const MOOD_P = {
+  calm:       { up: LID_OPEN, lo: -LID_OPEN, pupil: 0,      blinkMul: 1,   blinkDur: 1,   col: null,      speed: 2.2, gain: 1.0,  led: 1,    tau: 0.25 },
+  curious:    { up: LID_OPEN, lo: -LID_OPEN, pupil: 0.05,   blinkMul: 0.6, blinkDur: 1,   col: '#ffb347', speed: 3.2, gain: 1.4,  led: 1.15, tau: 0.2 },
+  startled:   { up: LID_OPEN, lo: -LID_OPEN, pupil: 0.08,   blinkMul: 0,   blinkDur: 0.8, col: '#ff2a2a', speed: 6.5, gain: 2.2,  led: 1.4,  tau: 0.06 },
+  suspicious: { up: 0.4,      lo: -0.52,     pupil: -0.025, blinkMul: 0.4, blinkDur: 1.1, col: '#a46bff', speed: 1.6, gain: 1.0,  led: 0.9,  tau: 0.35 },
+  drowsy:     { up: 0.5,      lo: -1.0,      pupil: -0.01,  blinkMul: 1.6, blinkDur: 2.6, col: '#3d6bff', speed: 1.0, gain: 0.55, led: 0.45, tau: 1.6 },
+  asleep:     { up: -0.4,     lo: 0,         pupil: -0.04,  blinkMul: 0,   blinkDur: 1,   col: '#2a3fa8', speed: 0.5, gain: 0.3,  led: 0.14, tau: 2.4 },
+  waking:     { up: LID_OPEN, lo: -LID_OPEN, pupil: 0.06,   blinkMul: 2.5, blinkDur: 0.9, col: '#5fe3ff', speed: 4.0, gain: 1.6,  led: 1.2,  tau: 0.12 },
+};
+const emo = { cur: 'calm', since: 0, manual: 'auto', p: MOOD_P.calm, lastPresence: 0, wasPresent: true, hoverT: 0,
+  pupil: 0, led: 1, sleepW: 0, alarmW: 0, col: new THREE.Color(0x18e6ff), pulseSpeed: 2.2, pulseGain: 1,
+  dartsUntil: 0, dartAt: 0, dartDir: new THREE.Vector3(0, 0, 1), glanceAt: 3, glanceUntil: 0, glanceDir: new THREE.Vector3(0, 0, 1),
+  startle: 0, newcomer: false, interest: 0 };
+let ripIdx = 0;
+function emitRipple(x, y, dx, dy, focus, strength, col, speed = 4) {
+  const r = ripples[ripIdx++ % RIPPLES];
+  r.A.value.set(x, y, uTime.value, strength); r.B.value.set(dx, dy, focus, speed); r.C.value.copy(col);
+}
+function rippleAt(x, y, t) {                   // CPU twin of the shader ripple, so LEDs flash as a ring passes them
+  let k = 0;
+  for (const { A, B } of ripples) {
+    const a = A.value, b = B.value, age = t - a.z; if (age < 0 || age > 5) continue;
+    const rx = x - a.x, ry = y - a.y, d = Math.hypot(rx, ry), xx = (d - age * b.w) / 0.35;
+    const dir = b.z ? THREE.MathUtils.lerp(1, THREE.MathUtils.smoothstep((rx * b.x + ry * b.y) / (d || 1), 0.3, 1), b.z) : 1;
+    k += Math.exp(-xx * xx) * Math.exp(-age * 0.85) * a.w * dir;
+  }
+  return k;
+}
+function enterMood(m, t) {
+  if (m === emo.cur) return;
+  emo.cur = m; emo.since = t; emo.p = MOOD_P[m];
+  $('moodVal').textContent = m;
+  if (m === 'startled') { triggerBlink(t, 0.02); emo.dartsUntil = t + (isLocked(t) ? 0.4 : 0.8); emitRipple(0, 0, 1, 0, 0, 2.2, v0c.set('#ff2a2a'), 7); }
+  if (m === 'waking') { blinkT = -1; triggerBlink(t, 0.35); doubleBlink = true; emo.dartsUntil = t + 0.9; emitRipple(0, 0, 1, 0, 0, 1.6, v0c.set('#5fe3ff'), 3); }
+  if (m === 'curious') emitRipple(0, 0, 1, 0, 0, 0.8, v0c.set('#ffb347'), 4);
+}
+const v0c = new THREE.Color(), eyeNDC = new THREE.Vector3();
+function updateMood(t, dt) {
+  const activeMode = track.on || state.gazeMode === 'follow';
+  const present = !activeMode || (track.on ? !!track.kind : t - state.lastPointerMove < 4);
+  if (present) { if (!emo.wasPresent && t - emo.lastPresence > 5) emo.newcomer = true; emo.lastPresence = t; }
+  emo.wasPresent = present;
+  // closeness: someone very near the camera, or the cursor resting right on the eye
+  eyeNDC.copy(eyeCenter).project(camera);
+  const onEye = Math.hypot(state.pointer.x - eyeNDC.x, (state.pointer.y - eyeNDC.y) / camera.aspect) < 0.11 && state.pointerSpeed < 300;
+  emo.hoverT = onEye && !track.on ? emo.hoverT + dt : 0;
+  const close = track.on ? state.nearness : (emo.hoverT > 1.2 ? 1 : 0);
+  const idle = t - emo.lastPresence, age = t - emo.since, c = emo.cur;
+  let next = c;
+  if (emo.manual !== 'auto') next = emo.manual;
+  else if (c === 'asleep') { if (present) next = 'waking'; }
+  else if (c === 'drowsy') { if (present) next = 'curious'; else if (idle > 45) next = 'asleep'; }
+  else if (c === 'waking') { if (age > 1.6) next = 'curious'; }
+  else if (c === 'startled') { if (age > 1.8) next = 'curious'; }
+  else if (emo.startle > 0.5) next = 'startled';
+  else if (idle > 20) next = 'drowsy';
+  else if (close > 0.55) next = 'suspicious';
+  else if (c === 'suspicious') { if (close < 0.35) next = 'curious'; }
+  else if (emo.newcomer && c === 'calm') next = 'curious';
+  else if (c === 'curious' && age > 7) next = 'calm';
+  emo.startle = 0; emo.newcomer = false;
+  enterMood(next, t);
+  // smooth everything toward the mood's targets
+  const p = emo.p, k = 1 - Math.exp(-dt / p.tau), ks = 1 - Math.exp(-dt / 0.7);
+  lidBase.up += (p.up - lidBase.up) * k; lidBase.lo += (p.lo - lidBase.lo) * k;
+  emo.interest *= Math.exp(-dt / 1.6);
+  emo.pupil += (p.pupil + emo.interest - emo.pupil) * ks;
+  emo.led += (p.led - emo.led) * ks;
+  emo.sleepW += ((emo.cur === 'asleep' ? 1 : emo.cur === 'drowsy' ? 0.4 : 0) - emo.sleepW) * ks;
+  emo.alarmW += ((emo.cur === 'startled' ? 1 : 0) - emo.alarmW) * (1 - Math.exp(-dt / 0.15));
+  emo.col.lerp(v0c.set(p.col || '#' + (ledState[0]?.c.getHexString() || '18e6ff')), ks);
+  emo.pulseSpeed += (p.speed - emo.pulseSpeed) * ks; emo.pulseGain += (p.gain - emo.pulseGain) * ks;
+  uPulsePhase.value += dt * emo.pulseSpeed; uPulseGain.value = emo.pulseGain; uPulseCol.value.copy(emo.col);
+}
+
+// =====================================================================
+// Tears: one wells up after a long stare or a bright flash, then rolls over the bezel onto the board
+// =====================================================================
+const tearMat = new THREE.MeshPhysicalNodeMaterial({ color: 0x1e2428, roughness: 0.01, metalness: 0, transparent: true, opacity: 0.4, specularIntensity: 1,
+  clearcoat: 1, clearcoatRoughness: 0.02, ior: 1.33, depthWrite: false });
+const tearGeo = new THREE.SphereGeometry(1, 24, 16);
+const tear = new THREE.Mesh(tearGeo, tearMat); tear.visible = false; tear.renderOrder = 5; scene.add(tear);
+const TRAIL = 60, trail = new THREE.InstancedMesh(tearGeo, tearMat, TRAIL); trail.count = 0; trail.renderOrder = 4; scene.add(trail);
+const trailPts = [];
+let tearState = null, lastTear = -99, tearAt = 0;
+function makeTearPath() {
+  const xo = (Math.random() < 0.5 ? -1 : 1) * rand(0.08, 0.32);
+  const onEye = (x, y, z) => v0.set(x, y, z).normalize().multiplyScalar(1.014).add(eyeCenter).clone();
+  return new THREE.CatmullRomCurve3([
+    onEye(xo, -0.8, 0.6), onEye(xo * 1.05, -0.86, 0.5),
+    new THREE.Vector3(xo * 1.12, -0.95, 0.235), new THREE.Vector3(xo * 1.22, -1.07, 0.245),
+    new THREE.Vector3(xo * 1.28, -1.12, 0.268), new THREE.Vector3(xo * 1.33, -1.33, 0.274),
+    new THREE.Vector3(xo * 1.38, -1.43, 0.232), new THREE.Vector3(xo * 1.4, -1.478, 0.14),
+    new THREE.Vector3(xo * 1.42, -1.515, 0.03), new THREE.Vector3(xo * 1.44, -1.8, 0.022), new THREE.Vector3(xo * 1.48, -2.7, 0.022),
+  ]);
+}
+function startTear(t) {
+  if (tearState || t - lastTear < 25 || emo.cur === 'asleep' || emo.cur === 'drowsy') return;
+  lastTear = t; const path = makeTearPath();
+  tearState = { t0: t, path, len: path.getLength(), lastU: 0 }; tear.visible = true;
+}
+const tq = new THREE.Quaternion(), tx = new THREE.Vector3(), ty = new THREE.Vector3(), tz = new THREE.Vector3(), tm = new THREE.Matrix4();
+function orientDrop(pos, tangent, sx, sy, sz, out) {
+  ty.copy(tangent).normalize();
+  tz.copy(pos).sub(eyeCenter).normalize().lerp(v0.set(0, 0, 1), THREE.MathUtils.smoothstep(pos.y, -0.88, -1.0)).normalize();   // eye normal → board normal
+  tz.addScaledVector(ty, -tz.dot(ty)).normalize(); tx.crossVectors(ty, tz);
+  return out.makeBasis(tx, ty, tz).scale(v0.set(sx, sy, sz)).setPosition(pos);
+}
+function updateTears(t) {
+  if (tearAt && t > tearAt) { tearAt = 0; startTear(t); }
+  if (t - lastBlinkEnd > 14 && blinkT < 0) startTear(t);              // stared too long without blinking
+  if (tearState) {
+    const e = t - tearState.t0;
+    let u = 0, size;
+    if (e < 1.8) size = 0.046 * THREE.MathUtils.smootherstep(e / 1.8, 0, 1);       // welling up
+    else { const s2 = e - 1.8; u = Math.min((0.06 * s2 + 0.22 * s2 * s2) / tearState.len, 1); size = 0.046 * (1 - 0.4 * u); }
+    const pos = tearState.path.getPointAt(u), tan = tearState.path.getTangentAt(u);
+    if (u >= 1) { tearState.endT ??= t; size *= Math.max(0, 1 - (t - tearState.endT) / 3); }
+    orientDrop(pos, tan, size * 0.85, size * (1.15 + u * 0.6), size * 0.45, tm); tear.matrixAutoUpdate = false; tear.matrix.copy(tm);
+    if (u - tearState.lastU > 0.012 && u < 1) { tearState.lastU = u; trailPts.push({ m: orientDrop(pos.clone(), tan.clone(), size * 0.45, size * 0.9, size * 0.22, new THREE.Matrix4()), t0: t }); if (trailPts.length > TRAIL) trailPts.shift(); }
+    if (tearState.endT && t - tearState.endT > 3) { tearState = null; tear.visible = false; }
+  }
+  // the wet trail slowly dries
+  let k = 0;
+  for (const p of trailPts) { const a = 1 - (t - p.t0) / 10; if (a <= 0) continue; tm.copy(p.m).scale(v0.set(a, a, a)); trail.setMatrixAt(k++, tm); }
+  while (trailPts.length && t - trailPts[0].t0 > 10) trailPts.shift();
+  trail.count = k; trail.instanceMatrix.needsUpdate = true;
+}
+
+// =====================================================================
+// Camera: MediaPipe pose (room scale) → motion → wander; plus a room-light meter
+// =====================================================================
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0';
+const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+const track = { on: false, kind: null, world: new THREE.Vector3(0, 0, 10), head: new THREE.Vector3(0, 0, 0.65), win: false,
+  video: null, vtrack: null, pose: null, lastDet: 0, lastSeen: -10, prevGray: null, small: null,
+  useRoom: true, light: 0.55, lightReady: false, base: null, expo0: null,
+  refl: true, vtex: null, persons: 0, motionAvg: 0, lastPerson: -99, upCount: 0, downT: null, people: [], primary: null, nextId: 0 };
+// Social gaze: where on the person to look, and when to look away
+const social = { sub: 'L', subUntil: 0, glance: null, glanceUntil: 0, nextBreak: 7, nextOther: 4, hand: null, waveT: 0, lastWaveAck: -99, handCool: 0, forceSacc: false };
+const sOut = new THREE.Vector3(), sv1 = new THREE.Vector3(), sv2 = new THREE.Vector3();
+function imgToWorld(nx, ny, D, out) {        // camera-image point at distance D → world point in front of the screen
+  const vw = track.video?.videoWidth || 640, vh = track.video?.videoHeight || 480;
+  const screenH = innerHeight * CSS_PX_M, s = viewHeight() / screenH;
+  return out.set((0.5 - nx) * D * TAN * s, ((0.5 - ny) * D * TAN * (vh / vw) + screenH / 2 + 0.01) * s, D * s);
+}
+function socialTarget(t) {
+  const P = track.primary;
+  if (!P || t - track.lastPerson > 0.3) return track.world;
+  const off = pt => pt ? imgToWorld(pt.x, pt.y, P.D, sv1).sub(imgToWorld(P.nx, P.ny, P.D, sv2)) : sv1.set(0, 0, 0);
+  const g = social.glance;
+  if (g && t < social.glanceUntil) {
+    if (g.type === 'hand' && social.hand) return sOut.copy(track.world).add(off(social.hand));
+    if (g.type === 'other') { const o = track.people.find(q => q.id === g.id); if (o) return imgToWorld(o.eyeL && o.eyeR ? (o.eyeL.x + o.eyeR.x) / 2 : o.nx, o.eyeL ? o.eyeL.y : o.ny, o.D, sOut); }
+    if (g.type === 'away') return sOut.copy(eyeCenter).addScaledVector(g.dir, 12);
+  }
+  if (g) { social.glance = null; social.forceSacc = true; }            // and back to you
+  const sus = emo.cur === 'suspicious', calm = emo.cur === 'calm';
+  if (social.hand && t - social.hand.t < 0.15 && t > social.handCool && !sus) {
+    social.glance = { type: 'hand' }; social.glanceUntil = t + rand(0.35, 0.6); social.handCool = t + rand(0.9, 1.6); social.forceSacc = true;
+    return sOut.copy(track.world).add(off(social.hand));
+  }
+  if (track.people.length > 1 && t > social.nextOther && !sus) {      // someone else in the room gets a look
+    social.nextOther = t + rand(5, 10);
+    const o = track.people.filter(q => q.id !== P.id).sort((a, b) => (b.energy + b.size * 2) - (a.energy + a.size * 2))[0];
+    if (o) { social.glance = { type: 'other', id: o.id }; social.glanceUntil = t + rand(0.7, 1.4); social.forceSacc = true; return socialTarget(t); }
+  }
+  if (t > social.nextBreak) {                                          // natural break in eye contact
+    social.nextBreak = t + (calm ? rand(6, 12) : emo.cur === 'curious' ? rand(14, 24) : rand(10, 18));
+    if (!sus && emo.cur !== 'startled') {
+      social.glance = { type: 'away', dir: new THREE.Vector3(rand(-0.5, 0.5), rand(-0.35, 0.15), 1).normalize() };
+      social.glanceUntil = t + rand(0.25, 0.5); social.forceSacc = true;
+      return sOut.copy(eyeCenter).addScaledVector(social.glance.dir, 12);
+    }
+  }
+  if (t > social.subUntil) {                                           // eye to eye, now and then the mouth
+    social.sub = P.mouth && calm && Math.random() < 0.15 ? 'M' : social.sub === 'L' ? 'R' : 'L';
+    social.subUntil = t + (social.sub === 'M' ? rand(0.3, 0.5) : rand(0.5, 1.8)); social.forceSacc = true;
+  }
+  const pt = social.sub === 'M' ? P.mouth : social.sub === 'L' ? P.eyeL : P.eyeR;
+  return sOut.copy(track.world).add(off(pt));
+}
+try { track.refl = localStorage.getItem('sentinelEyeRefl') !== 'off'; } catch {}
+const TAN = 2 * Math.tan(THREE.MathUtils.degToRad(62) / 2), CSS_PX_M = 0.0254 / 100;
+// One Euro filter: heavy smoothing when still (kills tracker jitter), light smoothing when moving (stays responsive)
+class OneEuro {
+  constructor(minCut, beta, dCut = 1.0) { Object.assign(this, { minCut, beta, dCut, x: null, dx: 0, t: null }); }
+  alpha(c, dt) { const tau = 1 / (2 * Math.PI * c); return 1 / (1 + tau / dt); }
+  filter(x, t) {
+    if (this.t == null) { this.x = x; this.t = t; this.dx = 0; return x; }
+    const dt = Math.max(t - this.t, 1e-3); this.t = t;
+    this.dx += this.alpha(this.dCut, dt) * ((x - this.x) / dt - this.dx);
+    this.x += this.alpha(this.minCut + this.beta * Math.abs(this.dx), dt) * (x - this.x);
+    return this.x;
+  }
+  reset() { this.t = null; }
+}
+const fx = new OneEuro(0.9, 1.2), fy = new OneEuro(0.9, 1.2), fz = new OneEuro(0.5, 0.6);
+const LIN = new Float32Array(256).map((_, i) => Math.pow(i / 255, 2.2));
+async function startTracking() {
+  $('camBtn').disabled = true; $('camBox').style.display = 'flex'; $('camStatus').textContent = 'asking for camera…';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480, facingMode: 'user' }, audio: false });
+    const v = document.createElement('video'); v.playsInline = true; v.muted = true; v.srcObject = stream; await v.play();
+    Object.assign(track, { video: v, vtrack: stream.getVideoTracks()[0], on: true, base: null, expo0: null, lightReady: false });
+    track.small = document.createElement('canvas'); track.small.width = 64; track.small.height = 48;
+    track.vtex = new THREE.VideoTexture(v); track.vtex.colorSpace = THREE.SRGBColorSpace;
+    reflTaps.forEach(n => n.value = track.vtex); uVidAsp.value = (v.videoHeight || 480) / (v.videoWidth || 640);
+    $('camState').textContent = 'on'; $('camBtn').textContent = 'Stop camera'; $('camBtn').disabled = false; $('camBtn').classList.add('on');
+    $('winBtn').disabled = false; $('roomBtn').disabled = false; $('reflBtn').disabled = false; setRoom(track.useRoom); setRefl(track.refl);
+    $('camStatus').textContent = 'loading pose model…';
+    const mp = await import(MP + '/vision_bundle.mjs');
+    const fs = await mp.FilesetResolver.forVisionTasks(MP + '/wasm');
+    const opts = d => ({ baseOptions: { modelAssetPath: POSE_MODEL, delegate: d }, runningMode: 'VIDEO', numPoses: 3 });
+    try { track.pose = await mp.PoseLandmarker.createFromOptions(fs, opts('GPU')); }
+    catch { track.pose = await mp.PoseLandmarker.createFromOptions(fs, opts('CPU')); }
+    $('camStatus').textContent = 'watching…';
+  } catch (e) {
+    $('camStatus').textContent = (track.video ? 'pose model failed: ' : 'camera unavailable: ') + (e.name === 'NotAllowedError' ? 'permission denied' : e.message);
+    $('camBtn').disabled = false; if (!track.video) { track.on = false; $('camState').textContent = 'off'; }
+  }
+}
+function stopTracking() {
+  track.on = false; track.kind = null; track.lightReady = false;
+  track.vtrack?.stop(); track.video = null; track.vtrack = null;
+  reflTaps.forEach(n => n.value = blackTex); track.vtex?.dispose(); track.vtex = null; $('reflBtn').disabled = true; setRefl(track.refl);
+  $('camState').textContent = 'off'; $('camBtn').textContent = 'Track me with the camera'; $('camBtn').classList.remove('on');
+  $('camBox').style.display = 'none'; $('winBtn').disabled = true; $('roomBtn').disabled = true; setWindow(false); setRoom(track.useRoom);
+}
+function headToWorld(nx, ny, D, t = performance.now() / 1000) {
+  const vw = track.video.videoWidth || 640, vh = track.video.videoHeight || 480;
+  const screenH = innerHeight * CSS_PX_M, s = viewHeight() / screenH;
+  const Xm = (0.5 - nx) * D * TAN, Ym = (0.5 - ny) * D * TAN * (vh / vw) + screenH / 2 + 0.01;   // webcam sits above the screen
+  if (t - (track.lastFilt ?? -9) > 1.0) { fx.reset(); fy.reset(); fz.reset(); }   // fresh start after a gap
+  track.lastFilt = t;
+  track.head.set(fx.filter(Xm, t), fy.filter(Ym, t), fz.filter(D, t));
+  track.world.set(track.head.x * s, track.head.y * s, track.head.z * s);
+}
+// Room light: webcams auto-expose, so combine absolute level, change against a slow baseline
+// (the camera and a real eye both adapt), blown-out hot spots, and exposure time when the browser reports it.
+function measureLight(gray) {
+  let sum = 0, hot = 0;
+  for (let i = 0; i < gray.length; i++) { sum += LIN[gray[i]]; if (gray[i] > 247) hot++; }
+  const mean = sum / gray.length, hotF = hot / gray.length;
+  track.base = track.base == null ? mean : track.base + (mean - track.base) * 0.015;
+  const absolute = THREE.MathUtils.smoothstep(mean, 0.01, 0.25);
+  const change = clamp01((mean - track.base) / (track.base + 0.04), -0.9, 3);
+  let expo = 0;
+  const st = track.vtrack?.getSettings?.() || {};
+  if (st.exposureTime) { track.expo0 ??= st.exposureTime; expo = clamp01(-Math.log2(st.exposureTime / track.expo0) * 0.3, -0.6, 0.6); }
+  const level = clamp01(absolute * 0.75 + change * 0.55 + Math.min(hotF * 14, 1.0) + expo, 0, 1.6);
+  track.light += (level - track.light) * 0.35; track.lightReady = true;
+}
+const prev = $('camPrev').getContext('2d');
+function updateTracking(t) {
+  if (!track.on || !track.video || track.video.readyState < 2) return;
+  const now = performance.now();
+  if (now - track.lastDet < 55) return;
+  track.lastDet = now;
+  const v = track.video;
+  prev.save(); prev.scale(-1, 1); prev.drawImage(v, -96, 0, 96, 72); prev.restore();
+  const sc = track.small.getContext('2d', { willReadFrequently: true });
+  sc.drawImage(v, 0, 0, 64, 48);
+  const d = sc.getImageData(0, 0, 64, 48).data, gray = new Uint8Array(64 * 48);
+  for (let i = 0; i < gray.length; i++) gray[i] = (d[i * 4] + d[i * 4 + 1] * 2 + d[i * 4 + 2]) >> 2;
+  measureLight(gray);
+  let sx = 0, sy = 0, n = 0;
+  if (track.prevGray) for (let i = 0; i < gray.length; i++) if (Math.abs(gray[i] - track.prevGray[i]) > 22) { sx += i % 64; sy += (i / 64) | 0; n++; }
+  const mf = n / gray.length;
+  const lightJump = Math.abs(track.light - (track.lastLight ?? track.light)) > 0.15; track.lastLight = track.light;
+  const personNow = t - track.lastPerson < 1.0;
+  if (mf > (personNow ? 0.42 : 0.3) && track.motionAvg < 0.04 && !lightJump && t - (track.lastStartle ?? -99) > 10) {
+    emo.startle = 1; track.lastStartle = t;                            // a truly sudden movement after stillness
+  }
+  track.motionAvg += (mf - track.motionAvg) * 0.15;
+  let found = null;
+  if (track.pose) {
+    const res = track.pose.detectForVideo(v, now), ar = (v.videoHeight || 480) / (v.videoWidth || 640);
+    const cnt = (res.landmarks || []).length;
+    if (cnt > track.persons) { if (++track.upCount >= 5) { emo.newcomer = true; track.persons = cnt; track.upCount = 0; } }
+    else { track.upCount = 0; if (cnt < track.persons) { track.downT ??= t; if (t - track.downT > 1.5) { track.persons = cnt; track.downT = null; } } else track.downT = null; }
+    const people = [];
+    for (const lm of res.landmarks || []) {
+      const vis = i => (lm[i].visibility ?? 1) > 0.5, dist = (a, b) => Math.hypot(lm[a].x - lm[b].x, (lm[a].y - lm[b].y) * ar);
+      let D = null, size = 0;
+      if (vis(2) && vis(5)) { const e = dist(2, 5); D = 0.062 / (e * TAN); size = e * 6; }               // eyes ≈ 62 mm apart
+      if (vis(11) && vis(12)) { const sw = dist(11, 12), Ds = 0.36 / (sw * TAN); D = D ? (D + Ds) / 2 : Ds; size = Math.max(size, sw); }   // shoulders ≈ 36 cm
+      if (!D) continue;
+      const hx = vis(0) ? lm[0].x : (lm[7].x + lm[8].x) / 2, hy = vis(0) ? lm[0].y : (lm[7].y + lm[8].y) / 2;
+      const pt = i => vis(i) ? { x: lm[i].x, y: lm[i].y } : null;
+      people.push({ nx: hx, ny: hy, D: clamp01(D, 0.25, 6), size, eyeL: pt(2), eyeR: pt(5),
+        mouth: vis(9) && vis(10) ? { x: (lm[9].x + lm[10].x) / 2, y: (lm[9].y + lm[10].y) / 2 } : null,
+        wrists: [pt(15), pt(16)], shoulderY: vis(11) && vis(12) ? (lm[11].y + lm[12].y) / 2 : null, energy: 0, handSpeed: [0, 0] });
+    }
+    // follow each person from frame to frame: identity, how much they move, how fast their hands move
+    const dtDet = clamp01((now - (track.lastDetPeople ?? now)) / 1000, 0.03, 0.5); track.lastDetPeople = now;
+    for (const p of people) {
+      let q = null, bd = 0.18;
+      for (const o of track.people) { const d = Math.hypot(p.nx - o.nx, p.ny - o.ny); if (d < bd) { bd = d; q = o; } }
+      if (!q) { p.id = ++track.nextId; continue; }
+      p.id = q.id; p.energy = q.energy * 0.85 + Math.min(bd / dtDet, 2) * 0.15;
+      const hdx = p.nx - q.nx, hdy = p.ny - q.ny;                       // hand motion relative to the body
+      p.handSpeed = [0, 1].map(k => p.wrists[k] && q.wrists[k] ? Math.hypot(p.wrists[k].x - q.wrists[k].x - hdx, p.wrists[k].y - q.wrists[k].y - hdy) / dtDet : 0);
+    }
+    track.people = people;
+    let bestS = -1;                                                      // who it watches: closest and most active, and it sticks with them
+    for (const p of people) { const sc = p.size * 4 + Math.min(p.energy, 1.5) * 0.8 + (track.primary && p.id === track.primary.id ? 0.35 : 0); if (sc > bestS) { bestS = sc; found = p; } }
+    if (found && track.primary && found.id !== track.primary.id) { fx.reset(); fy.reset(); fz.reset(); social.forceSacc = true; }
+    track.primary = found;
+  }
+  if (found) {
+    if (t - track.lastPerson > 2.5 && emo.cur !== 'asleep' && emo.cur !== 'drowsy') { emo.newcomer = true; triggerBlink(t, 0.08); doubleBlink = true; }   // "there you are"
+    track.kind = 'person'; track.lastSeen = t; track.lastPerson = t; headToWorld(found.nx, found.ny, found.D, t);
+    const vz = fz.dx, sp = Math.hypot(fx.dx, fy.dx, vz);
+    if (vz < -0.4 && t - (track.lastApproach ?? -9) > 4) { track.lastApproach = t; emo.interest = 0.06; if (Math.random() < 0.5) triggerBlink(t, 0.05); }   // you step closer: interest
+    if (sp > 0.55) track.wasMoving = true;
+    else if (track.wasMoving && sp < 0.12) { track.wasMoving = false; if (Math.random() < 0.55) triggerBlink(t, 0.12); }   // you stop: a settling blink
+    state.nearness = clamp01((0.6 - found.D) / 0.4);
+    const hk = found.handSpeed[0] >= found.handSpeed[1] ? 0 : 1, hs = found.handSpeed[hk], w = found.wrists[hk];
+    if (hs > 0.9 && w) {                                                 // a moving hand catches its eye
+      social.hand = { x: w.x, y: w.y, t };
+      if (found.shoulderY != null && w.y < found.shoulderY) social.waveT += 0.055;   // hand up and moving: a wave
+    } else social.waveT = Math.max(0, social.waveT - 0.03);
+    if (social.waveT > 1.0 && t - social.lastWaveAck > 8) {              // it waves back, in its way
+      social.lastWaveAck = t; social.waveT = 0; triggerBlink(t, 0.1); doubleBlink = true; emo.interest = 0.07;
+      emitRipple(0, 0, 1, 0, 0, 1.2, v0c.set('#5fe3ff'), 4.5); if (emo.cur === 'calm') emo.newcomer = true;
+    }
+    $('camStatus').textContent = `${track.people.length > 1 ? track.people.length + ' people · ' : 'person · '}${found.D.toFixed(1)} m${social.waveT > 0.4 ? ' · wave' : ''}`;
+    prev.fillStyle = '#5fe3ff'; prev.beginPath(); prev.arc((1 - found.nx) * 96, found.ny * 72, 4, 0, 7); prev.fill();
+  } else if (t - track.lastPerson < 1.5) {
+    track.kind = 'person';                                               // brief dropout: keep watching where they were
+  } else {
+    if (n > 60) {
+      track.kind = 'motion'; track.lastSeen = t; headToWorld(sx / n / 64, sy / n / 48, 1.8, t); state.nearness = 0;
+      $('camStatus').textContent = 'motion';
+      prev.strokeStyle = '#ffae2a'; prev.beginPath(); prev.arc((1 - sx / n / 64) * 96, sy / n / 48 * 72, 5, 0, 7); prev.stroke();
+    } else if (t - track.lastSeen > 1.2) { track.kind = null; $('camStatus').textContent = track.pose ? 'nobody in view' : 'loading pose model…'; }
+  }
+  track.prevGray = gray;
+}
+function setRefl(on) {
+  track.refl = on; $('reflBtn').classList.toggle('on', on && track.on);
+  try { localStorage.setItem('sentinelEyeRefl', on ? 'on' : 'off'); } catch {}
+}
+function setRoom(on) {
+  track.useRoom = on; $('roomBtn').classList.toggle('on', on && track.on);
+  $('light').disabled = on && track.on;
+}
+function setWindow(on) {
+  track.win = on; $('winBtn').classList.toggle('on', on); controls.enabled = !on;
+  if (!on) { camera.quaternion.identity(); fitCamera(); camera.updateProjectionMatrix(); }
+}
+function updateWindowCamera() {           // head-coupled off-axis projection; the board plane is the screen
+  const Hs = viewHeight(), Ws = Hs * camera.aspect, e = v0.copy(track.world);
+  e.z = Math.max(e.z, Hs * 1.1); e.x = clamp01(e.x, -Ws * 1.5, Ws * 1.5); e.y = clamp01(e.y, -Hs * 1.5, Hs * 1.5);
+  camera.position.lerp(e, 0.25); camera.quaternion.identity(); camera.updateMatrixWorld();
+  const n = camera.near, c = camera.position, k = n / c.z;
+  camera.projectionMatrix.makePerspective((-Ws / 2 - c.x) * k, (Ws / 2 - c.x) * k, (Hs / 2 - c.y) * k, (-Hs / 2 - c.y) * k, n, camera.far, camera.coordinateSystem, camera.reversedDepth);
+  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+}
+
+// =====================================================================
+// UI
+// =====================================================================
+for (const [name, c] of Object.entries(IRISES)) {
+  const d = document.createElement('div'); d.className = 'sw'; d.dataset.n = name; d.title = name;
+  d.style.background = `radial-gradient(circle, #000 0 20%, ${c[1]} 28%, ${c[0]} 55%, #111 82%)`;
+  d.onclick = () => setIrisColors(c[0], c[1], name); $('swatches').appendChild(d);
+}
+$('pkOuter').oninput = $('pkInner').oninput = () => setIrisColors($('pkOuter').value, $('pkInner').value);
+$('hudHead').onclick = () => $('hud').classList.toggle('closed');
+$('newIris').onclick = newIris;
+$('light').oninput = e => { state.light = e.target.value / 100; };
+$('red').oninput = e => { U.redness.value = e.target.value / 100; $('redVal').textContent = e.target.value + '%'; };
+$('pupil').oninput = e => { state.pupilManual = e.target.value / 100; };
+$('blink').oninput = e => { state.blinkRate = e.target.value / 100; const v = +e.target.value;
+  $('blinkVal').textContent = v === 0 ? 'off' : v < 35 ? 'slow' : v < 70 ? 'normal' : 'fast'; };
+function seg(id, fn) {
+  $(id).querySelectorAll('button').forEach(b => b.onclick = () => { $(id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); fn(b.dataset.v); });
+}
+seg('pupilMode', v => { state.pupilMode = v; $('pupil').style.display = v === 'manual' ? 'block' : 'none'; });
+seg('gazeMode', v => { state.gazeMode = v; state.lastPointerMove = performance.now() / 1000; });
+seg('ledMood', v => { mood = v; const t = performance.now() / 1000; ledState.forEach(s => { pickColor(s); s.next = t + rand(3, 12); }); });
+seg('quality', v => { try { localStorage.setItem('sentinelEyeQuality', v); } catch {} const url = new URL(location.href); url.searchParams.delete('q'); location.href = url.toString(); });
+document.querySelectorAll('#quality button').forEach(b => b.classList.toggle('on', b.dataset.v === QUALITY));
+$('camBtn').onclick = () => track.on ? stopTracking() : startTracking();
+$('winBtn').onclick = () => setWindow(!track.win);
+$('roomBtn').onclick = () => setRoom(!track.useRoom);
+$('reflBtn').onclick = () => setRefl(!track.refl);
+$('moodSel').onchange = e => { emo.manual = e.target.value; if (emo.manual !== 'auto') enterMood(emo.manual, performance.now() / 1000); else emo.lastPresence = performance.now() / 1000; };
+
+const canvas = renderer.domElement;
+let down = null;
+let lastPX = 0, lastPY = 0, lastPT = 0;
+const setPointer = e => {
+  const now = performance.now(), dtp = Math.max(now - lastPT, 1) / 1000;
+  if (lastPT && dtp < 0.1) {
+    const sp = Math.hypot(e.clientX - lastPX, e.clientY - lastPY) / dtp;
+    state.pointerSpeed += (sp - state.pointerSpeed) * 0.35;
+    if (state.pointerSpeed > 4200 && !track.on) emo.startle = 1;       // a fast swipe makes it jump
+  }
+  lastPX = e.clientX; lastPY = e.clientY; lastPT = now;
+  state.pointer.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); state.lastPointerMove = now / 1000;
+};
+canvas.addEventListener('pointermove', setPointer);
+canvas.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; setPointer(e); });
+canvas.addEventListener('pointerup', e => {
+  if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6 && performance.now() - down.t < 350) {
+    state.flash = 1; if (Math.random() < 0.6) triggerBlink(performance.now() / 1000, 0.06);
+    if (Math.random() < 0.35 && !tearAt) tearAt = performance.now() / 1000 + 0.9;      // bright light can make it tear up
+  }
+  down = null;
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; renderer.setSize(innerWidth, innerHeight); if (!track.win) camera.updateProjectionMatrix(); });
+if (isMobile) $('hud').classList.add('closed');
+try { const s = JSON.parse(localStorage.getItem('sentinelEyeIris')); s ? setIrisColors(s[0], s[1], s[2]) : setIrisColors(...IRISES.Hazel, 'Hazel'); }
+catch { setIrisColors(...IRISES.Hazel, 'Hazel'); }
+newIris();
+
+// =====================================================================
+// Loop
+// =====================================================================
+const timer = new THREE.Timer();
+let tPrev = 0;
+renderer.setAnimationLoop(() => {
+  timer.update(); const t = timer.getElapsed(), dt = Math.min(t - tPrev, 0.05); tPrev = t;
+  uTime.value = t;
+  state.flash *= Math.exp(-dt / 0.18);
+  updateTracking(t);
+  const light = effectiveLight();
+  const L = 0.3 + Math.min(light, 1.2) * 1.2;              // the scene's own lighting follows the room too
+  key.intensity = 2.6 * L; scene.environmentIntensity = 0.9 * L;
+  $('lightVal').textContent = (track.on && track.useRoom && track.lightReady ? 'room · ' : '') + Math.round(light * 100) + '%';
+  $('meter').firstElementChild.style.width = Math.min(light / 1.6 * 100, 100) + '%';
+  pen.position.copy(camera.position); pen.intensity = state.flash * 120;
+  state.pointerSpeed *= Math.exp(-dt / 0.25);
+  updateMood(t, dt);
+  uRefl.value += ((track.on && track.refl && track.vtex ? 1 : 0) - uRefl.value) * (1 - Math.exp(-dt / 0.4));
+  updateLeds(t, dt);
+  updatePupil(t, dt);
+  updateBlink(t);
+  updateGaze(t, dt);
+  updateWobble(dt);
+  updateTears(t);
+  uWet.value = emo.cur === 'asleep' ? 1 : 0.3 + 0.7 * Math.exp(-(t - lastBlinkEnd) / 6);
+  v0.copy(key.position).normalize(); uKeyDirW.value.copy(v0);
+  uLightLocal.value.copy(v0).applyQuaternion(tq.copy(eye.quaternion).invert()); uKeyLevel.value = Math.min(key.intensity / 2.6, 1.6);
+  if (track.win) updateWindowCamera(); else controls.update();
+  pipeline.render();
+});
+window.__eye = { U, state, camera, renderer, track, triggerBlink, setLids, controls, scene, lidBase, MOOD_P, startTear, wob, uWet, getTear: () => tearState, social, imgToWorld, emo, enterMood, emitRipple, reflTaps, uRefl, THREE };
+</script>
+</body>
+</html>
