@@ -24,7 +24,7 @@ Before adding more, confirm what we have works on real devices.
 - [ ] Test camera tracking in the room: distance estimates, who it picks, and the motion fallback
 - [ ] Tune the room-light meter on James's webcam: dark room → wide pupil, flashlight → fast constriction
 - [ ] Check 3D window mode feels right: scale, smoothing, how far you can move
-- [ ] Check the frame rate on the RTX 4080 (High) and on a phone (Lite)
+- [x] First real-device test: works great on desktop; James's older phone struggles (accepted, see Principles)
 - [ ] Fix whatever turns up
 
 ## 👁 Phase 1: It knows you're there
@@ -92,4 +92,4 @@ Making the eye contact feel human.
 - **Camera frames never leave the device.** All tracking, light sensing and reflections run locally in the browser.
 - **One file, GitHub Pages, newest version on main.**
 - **Archive before every release**, so any earlier version can come back.
-- **Works on a phone (Lite), and shines on a strong GPU (High).**
+- **Beauty and realism come first.** The High version is never compromised to run on older hardware. Lite stays as a best-effort fallback for weaker devices, but no feature or visual is cut from High to make room for it.
