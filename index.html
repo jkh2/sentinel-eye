@@ -36,6 +36,8 @@
   #camStatus { font-size:11px; color:var(--dim); flex:1; }
   #meter { height:4px; border-radius:2px; background:rgba(255,255,255,.08); margin-top:6px; overflow:hidden; }
   #meter i { display:block; height:100%; width:0; background:linear-gradient(90deg,#3a4a66,#ffd27a); transition:width .1s; }
+  select { width:100%; background:rgba(255,255,255,.05); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:6px; font:inherit; font-size:12px; }
+  select option { background:#11151c; }
   #hint { position:fixed; bottom:12px; left:50%; transform:translateX(-50%); color:var(--dim); font-size:12px; text-align:center; pointer-events:none; opacity:.8; white-space:nowrap; text-shadow:0 1px 3px #000; }
   #err { position:fixed; inset:0; display:none; align-items:center; justify-content:center; text-align:center; padding:30px; color:#f0b0b0; }
   @media (max-width:600px){ #hud{ width:auto; right:14px; } #hint{ font-size:10.5px; } }
@@ -67,7 +69,11 @@
       <div class="seg" style="margin-top:6px">
         <button id="roomBtn" disabled title="The pupil and the scene lighting follow the light your camera sees">Room light</button>
         <button id="winBtn" disabled title="Perspective follows your head, so the eye seems to come out of the screen">3D window</button>
+        <button id="reflBtn" disabled title="Your reflection in the wet cornea">Reflection</button>
       </div>
+    </div>
+    <div class="row"><label>Mood <b id="moodVal">calm</b></label>
+      <select id="moodSel"><option value="auto">Auto: reacts to you</option><option value="calm">Calm</option><option value="curious">Curious</option><option value="startled">Startled</option><option value="suspicious">Suspicious</option><option value="drowsy">Drowsy</option><option value="asleep">Asleep</option></select>
     </div>
     <div class="row"><label>Light <b id="lightVal">55%</b></label><input type="range" id="light" min="0" max="100" value="55"><div id="meter"><i></i></div></div>
     <div class="row"><label>Pupil <b id="pupilVal">auto</b></label>
@@ -94,7 +100,7 @@
 import * as THREE from 'three/webgpu';
 import {
   uniform, vec2, vec3, vec4, float, color, texture, attribute, positionLocal, positionWorld, normalLocal,
-  cameraPosition, modelWorldMatrixInverse, normalize, refract, length, mix, smoothstep, clamp, exp, abs, pow,
+  cameraPosition, modelWorldMatrixInverse, normalize, refract, reflect, normalWorld, dot, length, mix, smoothstep, clamp, exp, abs, pow,
   max, min, sin, cos, select, pass, screenUV, bumpMap, mx_noise_float, mx_fractal_noise_float, mx_worley_noise_float
 } from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -334,8 +340,8 @@ const pcbS = texture(pcb.tex, bUV);
 const copper = pcbS.r, pad = pcbS.g, silk = pcbS.b;
 const grime = mx_fractal_noise_float(vec3(positionLocal.xy.mul(2.5), 3.0), 4, 2.0, 0.5).mul(0.5).add(0.5);
 const dRad = length(positionLocal.xy);
-const uPulseCol = uniform(new THREE.Color(0x3fe0ff));
-const pulse = pow(sin(dRad.mul(5.0).sub(uTime.mul(2.2)).add(mx_noise_float(vec3(positionLocal.xy.mul(0.6), uTime.mul(0.1))).mul(5.0))).mul(0.5).add(0.5), 18.0)
+const uPulseCol = uniform(new THREE.Color(0x3fe0ff)), uPulsePhase = uniform(0), uPulseGain = uniform(1);
+const pulse = pow(sin(dRad.mul(5.0).sub(uPulsePhase).add(mx_noise_float(vec3(positionLocal.xy.mul(0.6), uTime.mul(0.1))).mul(5.0))).mul(0.5).add(0.5), 18.0)
   .mul(smoothstep(KEEP_R, KEEP_R + 0.4, dRad)).mul(float(1).sub(smoothstep(4.5, 8.0, dRad)));
 let boardCol = color(0x040504).mul(grime.mul(0.3).add(0.85));
 boardCol = mix(boardCol, color(0x8a4a1e), copper.mul(0.9));
@@ -347,7 +353,19 @@ boardMat.metalnessNode = max(pad.mul(0.9), copper.mul(0.3));
 boardMat.roughnessNode = mix(mix(float(0.45), float(0.38), copper), float(0.32), pad).add(grime.mul(0.12));
 boardMat.clearcoatNode = mix(float(0.18), float(0.4), max(copper, pad)); boardMat.clearcoatRoughness = 0.35;
 boardMat.specularIntensityNode = mix(float(0.3), float(1.0), max(copper, pad));   // matte-ish solder mask, shiny metal
-boardMat.emissiveNode = uPulseCol.mul(copper.mul(pulse).mul(2.2));
+// Nervous system: ripples of light that run outward through the copper (blinks, saccades, startles)
+const RIPPLES = 6, ripples = [];
+let rippleEmis = vec3(0, 0, 0);
+for (let k = 0; k < RIPPLES; k++) {
+  const A = uniform(new THREE.Vector4(0, 0, -100, 0)), B = uniform(new THREE.Vector4(1, 0, 0, 4)), C = uniform(new THREE.Color());
+  ripples.push({ A, B, C });
+  const rel = positionLocal.xy.sub(A.xy), dd = length(rel), age = uTime.sub(A.z);
+  const x = dd.sub(age.mul(B.w)).div(0.3);
+  const ring = exp(x.mul(x).negate()).mul(exp(age.mul(-0.85))).mul(A.w);
+  const dirW = mix(float(1), smoothstep(0.3, 1.0, dot(rel.div(max(dd, 1e-3)), B.xy)), B.z);
+  rippleEmis = rippleEmis.add(C.mul(ring.mul(dirW)));
+}
+boardMat.emissiveNode = uPulseCol.mul(copper.mul(pulse).mul(2.2).mul(uPulseGain)).add(rippleEmis.mul(copper.add(pad.mul(0.35)).mul(3.2)));
 boardMat.normalNode = bumpMap(copper.add(pad.mul(0.6)).sub(silk.mul(0.2)), float(0.0025));
 const boardShape = new THREE.Shape();
 boardShape.moveTo(-BOARD_W / 2, -BOARD_H / 2); boardShape.lineTo(BOARD_W / 2, -BOARD_H / 2);
@@ -406,11 +424,15 @@ function updateLeds(t, dt) {
     if (s.mode === 'breathe') s.k = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(t * s.rate * 2 + s.ph), 2);
     else if (s.mode === 'blink') s.k = Math.sin(t * s.rate * 3 + s.ph) > 0.2 ? 1 : 0.06;
     else s.k = 0.6 + 0.4 * Math.sin(t * 23 + s.ph) * Math.sin(t * 7.3 + s.ph * 2);
-    ledMesh.setColorAt(i, tmpC.copy(s.c).multiplyScalar(0.12 + s.k * 3.2));
+    const breath = 0.12 + 0.88 * Math.pow(0.5 + 0.5 * Math.sin(t * 0.9), 2);
+    s.k = THREE.MathUtils.lerp(s.k, breath, emo.sleepW) * emo.led + rippleAt(pcb.leds[i].x, pcb.leds[i].y, t) * 1.6;
+    tmpC.copy(s.c).lerp(v0c.set(0xff2020), emo.alarmW * 0.85);
+    if (emo.sleepW > 0.01) tmpC.lerp(v0c.set(0x2a4cff), emo.sleepW * 0.7);
+    s.out = s.out || new THREE.Color(); s.out.copy(tmpC);
+    ledMesh.setColorAt(i, tmpC.multiplyScalar(0.12 * emo.led + s.k * 3.2));
   });
   ledMesh.instanceColor.needsUpdate = true;
-  ledLights.forEach(({ L, i }) => { L.color.copy(ledState[i].c); L.intensity = ledState[i].k * 3.0; });
-  if (ledState[0]) uPulseCol.value.copy(ledState[0].c);
+  ledLights.forEach(({ L, i }) => { L.color.copy(ledState[i].out || ledState[i].c); L.intensity = ledState[i].k * 3.0; });
 }
 
 // =====================================================================
@@ -524,11 +546,23 @@ sclera = mix(sclera, color(0x8a1c18), vessels.mul(0.9));
 sclera = mix(sclera, color(0x8f8a88), smoothstep(LIMBUS_R + 0.06, LIMBUS_R, radial).mul(front).mul(0.35));
 const limbalHaze = smoothstep(LIMBUS_R - 0.05, LIMBUS_R, radial).mul(corneaMask).mul(0.3);
 const socketAO = smoothstep(-0.35, 0.3, positionWorld.z);
+// Your reflection: the reflected view ray is mapped into the webcam image (the webcam sits where the viewer is)
+const REFL_TAN = 2 * Math.tan(THREE.MathUtils.degToRad(31));
+const uRefl = uniform(0), uVidAsp = uniform(0.75);
+const blackTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1); blackTex.needsUpdate = true;
+const Vw = normalize(positionWorld.sub(cameraPosition)), Nw = normalize(normalWorld);
+const Rw = reflect(Vw, Nw), rz = max(Rw.z, 0.06);
+const ruv = vec2(float(0.5).sub(Rw.x.div(rz).div(REFL_TAN)), float(0.5).add(Rw.y.div(rz).div(uVidAsp.mul(REFL_TAN))));
+const reflTaps = [[0, 0], [0.009, 0], [-0.009, 0], [0, 0.009], [0, -0.009]].map(([a, b]) => texture(blackTex, ruv.add(vec2(a, b))));
+const reflCol = reflTaps.reduce((acc, n) => acc.add(n.rgb), vec3(0, 0, 0)).mul(0.2);
+const inFov = smoothstep(1.0, 0.45, length(ruv.sub(0.5).mul(vec2(2.0, 2.0)))).mul(smoothstep(0.0, 0.3, Rw.z));
+const fres = float(0.06).add(pow(float(1).sub(max(dot(Vw.negate(), Nw), 0)), 5.0).mul(0.94));
 const eyeMat = new THREE.MeshPhysicalNodeMaterial();
 eyeMat.colorNode = mix(mix(sclera, iris.mul(1.25), corneaMask), color(0x9aa3ad), limbalHaze).mul(socketAO.mul(0.9).add(0.1));
 eyeMat.roughnessNode = mix(float(0.3), float(0.02), corneaMask);
 eyeMat.metalness = 0; eyeMat.ior = 1.376;
 eyeMat.clearcoatNode = float(1).sub(corneaMask); eyeMat.clearcoatRoughness = 0.035;
+eyeMat.emissiveNode = reflCol.mul(fres).mul(inFov).mul(uRefl).mul(mix(0.3, 1.0, corneaMask)).mul(socketAO).mul(1.5);
 const eyeCenter = new THREE.Vector3(0, 0, EYE_Z);
 const eye = new THREE.Group(); eye.position.copy(eyeCenter); scene.add(eye);
 const eyeMesh = new THREE.Mesh(buildEyeGeometry(HIGH ? 192 : 112), eyeMat);
@@ -587,9 +621,12 @@ for (const upper of [true, false]) {
   mesh.add(lash); lids[upper ? 'up' : 'lo'] = mesh;
 }
 const LID_OPEN = 1.78, LID_MEET = -0.2;
+const lidBase = { up: LID_OPEN, lo: -LID_OPEN };     // resting lid edges (radians), set by the mood engine
 function setLids(b) {
-  lids.up.rotation.x = -THREE.MathUtils.lerp(LID_OPEN, LID_MEET + 0.012, b);
-  lids.lo.rotation.x = -THREE.MathUtils.lerp(-LID_OPEN, LID_MEET - 0.012, Math.pow(b, 1.6));
+  const elev = Math.asin(THREE.MathUtils.clamp(gaze.y, -1, 1)) * 0.75;     // lids follow the eye up and down
+  const up = Math.min(lidBase.up + (lidBase.up < 1.2 && lidBase.up > 0.05 ? elev : 0), LID_OPEN), lo = Math.max(lidBase.lo + (lidBase.lo > -1.2 && lidBase.lo < -0.3 ? elev : 0), -LID_OPEN);
+  lids.up.rotation.x = -THREE.MathUtils.lerp(Math.max(up, LID_MEET + 0.012), LID_MEET + 0.012, b);
+  lids.lo.rotation.x = -THREE.MathUtils.lerp(Math.min(lo, LID_MEET - 0.012), LID_MEET - 0.012, Math.pow(b, 1.6));
 }
 
 // =====================================================================
@@ -605,7 +642,7 @@ pipeline.outputNode = sceneColor.add(bloom(sceneColor, HIGH ? 0.55 : 0.45, 0.45,
 // Behaviour: pupil, blinking, gaze
 // =====================================================================
 const state = { light: 0.55, pupilMode: 'auto', pupilManual: 0.45, flash: 0, gazeMode: 'follow',
-  lastPointerMove: -10, pointer: new THREE.Vector2(0, 0), blinkRate: 0.5, nearness: 0 };
+  lastPointerMove: -10, pointer: new THREE.Vector2(0, 0), blinkRate: 0.5, nearness: 0, pointerSpeed: 0 };
 const stimHist = []; let pupilR = 0.2;
 const effectiveLight = () => (track.on && track.useRoom && track.lightReady) ? track.light : state.light;
 function updatePupil(t, dt) {
@@ -614,24 +651,26 @@ function updatePupil(t, dt) {
   while (stimHist.length > 2 && stimHist[1][0] < t - 0.22) stimHist.shift();       // ~200 ms reflex latency
   const s = clamp01(stimHist[0][1], 0, 1.6) / 1.6;
   let target = state.pupilMode === 'auto' ? 0.085 + 0.245 * Math.pow(1 - s, 1.4) - state.nearness * 0.04 : 0.085 + 0.245 * state.pupilManual;
+  if (state.pupilMode === 'auto') target += emo.pupil;                             // interest dilates, wariness narrows
   target += Math.sin(t * 2.1) * 0.003 + Math.sin(t * 0.77 + 1.3) * 0.005;           // hippus
   pupilR += (target - pupilR) * (1 - Math.exp(-dt / (target < pupilR ? 0.28 : 1.4)));  // constrict fast, dilate slow
   U.pupil.value = Math.max(pupilR, 0.07);
   $('pupilVal').textContent = (state.pupilMode === 'auto' ? 'auto · ' : '') + (pupilR / IRIS_R * 12).toFixed(1) + ' mm';
 }
-let blinkT = -1, nextBlink = 1.5, blinkAmt = 0, doubleBlink = false;
+let blinkT = -1, nextBlink = 1.5, blinkAmt = 0, doubleBlink = false, blinkRippled = false;
 function triggerBlink(t, delay = 0) { if (blinkT < 0) { blinkT = t + delay; doubleBlink = Math.random() < 0.15; } }
 function updateBlink(t) {
-  if (blinkT < 0 && t > nextBlink && state.blinkRate > 0.01) triggerBlink(t);
+  if (blinkT < 0 && t > nextBlink && state.blinkRate > 0.01 && emo.p.blinkMul > 0) triggerBlink(t);
   if (blinkT >= 0 && t >= blinkT) {
-    const e = t - blinkT, C = 0.075, H = 0.045, O = 0.17;
+    const e = t - blinkT, sd = emo.p.blinkDur, C = 0.075 * sd, H = 0.045 * sd, O = 0.17 * sd;
+    if (!blinkRippled) { blinkRippled = true; if (emo.cur !== 'asleep') emitRipple(0, 0, 1, 0, 0, 0.9, emo.col, 3.6); }
     if (e < C) blinkAmt = Math.pow(e / C, 1.6);
     else if (e < C + H) blinkAmt = 1;
     else if (e < C + H + O) blinkAmt = 1 - Math.pow((e - C - H) / O, 0.7);
     else {
-      blinkAmt = 0; blinkT = -1;
+      blinkAmt = 0; blinkT = -1; blinkRippled = false;
       if (doubleBlink) { doubleBlink = false; blinkT = t + 0.09; }
-      nextBlink = t + THREE.MathUtils.lerp(14, 1.6, state.blinkRate) * rand(0.4, 1.6);
+      nextBlink = t + THREE.MathUtils.lerp(14, 1.6, state.blinkRate) * rand(0.4, 1.6) / Math.max(emo.p.blinkMul, 0.05);
     }
   } else if (blinkT < 0) blinkAmt = 0;
   if (state.blinkHold != null) blinkAmt = state.blinkHold;
@@ -640,7 +679,7 @@ function updateBlink(t) {
 const gaze = new THREE.Vector3(0, 0, 1), want = new THREE.Vector3(0, 0, 1);
 const FWD = new THREE.Vector3(0, 0, 1), tmp = new THREE.Vector3(), ray = new THREE.Raycaster();
 const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -3.5);
-let saccade = null, nextMicro = 0, wanderAt = 0;
+let saccade = null, nextMicro = 0, wanderAt = 0, lastSaccRipple = 0;
 const wanderDir = new THREE.Vector3(0, 0, 1), micro = new THREE.Vector3(), MAX_ANGLE = THREE.MathUtils.degToRad(40);
 function clampDir(d) {
   if (d.angleTo(FWD) > MAX_ANGLE) { tmp.copy(d).projectOnPlane(FWD).normalize(); d.copy(FWD).multiplyScalar(Math.cos(MAX_ANGLE)).addScaledVector(tmp, Math.sin(MAX_ANGLE)); }
@@ -662,13 +701,30 @@ function computeWant(t) {
     }
     want.copy(wanderDir);
   }
+  if (emo.cur === 'asleep') want.set(Math.sin(t * 0.13) * 0.08, 0.3, 1).normalize();                  // rolled up under closed lids
+  else if (emo.cur === 'drowsy') want.lerp(v0.set(want.x * 0.5, -0.12, 1).normalize(), 0.5).normalize();  // heavy, drifting down
+  if (t < emo.dartsUntil) {                                                                       // startled / waking: quick looks around
+    if (t > emo.dartAt) { emo.dartDir.set(rand(-0.75, 0.75), rand(-0.45, 0.45), 1).normalize(); emo.dartAt = t + rand(0.12, 0.28); }
+    want.copy(emo.dartDir);
+  } else if (emo.cur === 'curious' || emo.cur === 'calm') {                                      // natural glances away and back
+    if (t > emo.glanceAt) { emo.glanceUntil = t + rand(0.25, 0.6); emo.glanceDir.set(rand(-0.6, 0.6), rand(-0.35, 0.35), 1).normalize();
+      emo.glanceAt = t + (emo.cur === 'curious' ? rand(1.6, 3.5) : rand(4, 9)); }
+    if (t < emo.glanceUntil) want.copy(emo.glanceDir);
+  }
   if (blinkAmt > 0.3) want.lerp(FWD, 0.5).normalize();
   clampDir(want);
 }
 function updateGaze(t, dt) {
   computeWant(t);
   const err = gaze.angleTo(want);
-  if (!saccade && err > THREE.MathUtils.degToRad(2.5)) saccade = { start: t + rand(0.1, 0.18), from: gaze.clone(), to: want.clone(), dur: 0.025 + err * 0.12 };
+  if (!saccade && err > THREE.MathUtils.degToRad(2.5)) {
+    saccade = { start: t + (emo.cur === 'startled' ? rand(0.04, 0.08) : rand(0.1, 0.18)), from: gaze.clone(), to: want.clone(), dur: 0.025 + err * 0.12, big: err > 0.09 };
+  }
+  if (saccade && saccade.big && t >= saccade.start && t - lastSaccRipple > 0.22 && emo.cur !== 'asleep') {   // fire a pulse the way it looked
+    lastSaccRipple = t; saccade.big = false;
+    const dx = saccade.to.x, dy = saccade.to.y, l = Math.hypot(dx, dy) || 1;
+    emitRipple(dx / l * 1.55, dy / l * 1.55, dx / l, dy / l, 0.9, THREE.MathUtils.clamp(err * 5, 0.5, 1.3), emo.col, 5);
+  }
   if (saccade) {
     if (t >= saccade.start) {
       saccade.to.copy(want);
@@ -676,11 +732,88 @@ function updateGaze(t, dt) {
       gaze.copy(saccade.from).lerp(saccade.to, 1 - Math.pow(1 - k, 3)).normalize();
       if (k >= 1) saccade = null;
     }
-  } else gaze.lerp(want, 1 - Math.exp(-dt / 0.09)).normalize();
+  } else gaze.lerp(want, 1 - Math.exp(-dt / (emo.cur === 'drowsy' ? 0.4 : 0.09))).normalize();
   if (t > nextMicro) { micro.set(rand(-.5, .5), rand(-.5, .5), 0).multiplyScalar(0.012); nextMicro = t + rand(0.4, 1.3); }
   tmp.copy(gaze).add(micro);
   tmp.x += Math.sin(t * 61) * 0.0007 + Math.sin(t * 83) * 0.0005; tmp.y += Math.cos(t * 71) * 0.0007;
   eye.quaternion.setFromUnitVectors(FWD, tmp.normalize());
+}
+
+// =====================================================================
+// Mood engine: asleep · drowsy · waking · calm · curious · startled · suspicious
+// =====================================================================
+const MOOD_P = {
+  calm:       { up: LID_OPEN, lo: -LID_OPEN, pupil: 0,      blinkMul: 1,   blinkDur: 1,   col: null,      speed: 2.2, gain: 1.0,  led: 1,    tau: 0.25 },
+  curious:    { up: LID_OPEN, lo: -LID_OPEN, pupil: 0.05,   blinkMul: 0.6, blinkDur: 1,   col: '#ffb347', speed: 3.2, gain: 1.4,  led: 1.15, tau: 0.2 },
+  startled:   { up: LID_OPEN, lo: -LID_OPEN, pupil: 0.08,   blinkMul: 0,   blinkDur: 0.8, col: '#ff2a2a', speed: 6.5, gain: 2.2,  led: 1.4,  tau: 0.06 },
+  suspicious: { up: 0.4,      lo: -0.52,     pupil: -0.025, blinkMul: 0.4, blinkDur: 1.1, col: '#a46bff', speed: 1.6, gain: 1.0,  led: 0.9,  tau: 0.35 },
+  drowsy:     { up: 0.5,      lo: -1.0,      pupil: -0.01,  blinkMul: 1.6, blinkDur: 2.6, col: '#3d6bff', speed: 1.0, gain: 0.55, led: 0.45, tau: 1.6 },
+  asleep:     { up: -0.4,     lo: 0,         pupil: -0.04,  blinkMul: 0,   blinkDur: 1,   col: '#2a3fa8', speed: 0.5, gain: 0.3,  led: 0.14, tau: 2.4 },
+  waking:     { up: LID_OPEN, lo: -LID_OPEN, pupil: 0.06,   blinkMul: 2.5, blinkDur: 0.9, col: '#5fe3ff', speed: 4.0, gain: 1.6,  led: 1.2,  tau: 0.12 },
+};
+const emo = { cur: 'calm', since: 0, manual: 'auto', p: MOOD_P.calm, lastPresence: 0, wasPresent: true, hoverT: 0,
+  pupil: 0, led: 1, sleepW: 0, alarmW: 0, col: new THREE.Color(0x18e6ff), pulseSpeed: 2.2, pulseGain: 1,
+  dartsUntil: 0, dartAt: 0, dartDir: new THREE.Vector3(0, 0, 1), glanceAt: 3, glanceUntil: 0, glanceDir: new THREE.Vector3(0, 0, 1),
+  startle: 0, newcomer: false };
+let ripIdx = 0;
+function emitRipple(x, y, dx, dy, focus, strength, col, speed = 4) {
+  const r = ripples[ripIdx++ % RIPPLES];
+  r.A.value.set(x, y, uTime.value, strength); r.B.value.set(dx, dy, focus, speed); r.C.value.copy(col);
+}
+function rippleAt(x, y, t) {                   // CPU twin of the shader ripple, so LEDs flash as a ring passes them
+  let k = 0;
+  for (const { A, B } of ripples) {
+    const a = A.value, b = B.value, age = t - a.z; if (age < 0 || age > 5) continue;
+    const rx = x - a.x, ry = y - a.y, d = Math.hypot(rx, ry), xx = (d - age * b.w) / 0.35;
+    const dir = b.z ? THREE.MathUtils.lerp(1, THREE.MathUtils.smoothstep((rx * b.x + ry * b.y) / (d || 1), 0.3, 1), b.z) : 1;
+    k += Math.exp(-xx * xx) * Math.exp(-age * 0.85) * a.w * dir;
+  }
+  return k;
+}
+function enterMood(m, t) {
+  if (m === emo.cur) return;
+  emo.cur = m; emo.since = t; emo.p = MOOD_P[m];
+  $('moodVal').textContent = m;
+  if (m === 'startled') { triggerBlink(t, 0.02); emo.dartsUntil = t + 0.9; emitRipple(0, 0, 1, 0, 0, 2.2, v0c.set('#ff2a2a'), 7); }
+  if (m === 'waking') { blinkT = -1; triggerBlink(t, 0.35); doubleBlink = true; emo.dartsUntil = t + 0.9; emitRipple(0, 0, 1, 0, 0, 1.6, v0c.set('#5fe3ff'), 3); }
+  if (m === 'curious') emitRipple(0, 0, 1, 0, 0, 0.8, v0c.set('#ffb347'), 4);
+}
+const v0c = new THREE.Color(), eyeNDC = new THREE.Vector3();
+function updateMood(t, dt) {
+  const activeMode = track.on || state.gazeMode === 'follow';
+  const present = !activeMode || (track.on ? !!track.kind : t - state.lastPointerMove < 4);
+  if (present) { if (!emo.wasPresent && t - emo.lastPresence > 5) emo.newcomer = true; emo.lastPresence = t; }
+  emo.wasPresent = present;
+  // closeness: someone very near the camera, or the cursor resting right on the eye
+  eyeNDC.copy(eyeCenter).project(camera);
+  const onEye = Math.hypot(state.pointer.x - eyeNDC.x, (state.pointer.y - eyeNDC.y) / camera.aspect) < 0.11 && state.pointerSpeed < 300;
+  emo.hoverT = onEye && !track.on ? emo.hoverT + dt : 0;
+  const close = track.on ? state.nearness : (emo.hoverT > 1.2 ? 1 : 0);
+  const idle = t - emo.lastPresence, age = t - emo.since, c = emo.cur;
+  let next = c;
+  if (emo.manual !== 'auto') next = emo.manual;
+  else if (c === 'asleep') { if (present) next = 'waking'; }
+  else if (c === 'drowsy') { if (present) next = 'curious'; else if (idle > 45) next = 'asleep'; }
+  else if (c === 'waking') { if (age > 1.6) next = 'curious'; }
+  else if (c === 'startled') { if (age > 1.8) next = 'curious'; }
+  else if (emo.startle > 0.5) next = 'startled';
+  else if (idle > 20) next = 'drowsy';
+  else if (close > 0.55) next = 'suspicious';
+  else if (c === 'suspicious') { if (close < 0.35) next = 'curious'; }
+  else if (emo.newcomer && c === 'calm') next = 'curious';
+  else if (c === 'curious' && age > 7) next = 'calm';
+  emo.startle = 0; emo.newcomer = false;
+  enterMood(next, t);
+  // smooth everything toward the mood's targets
+  const p = emo.p, k = 1 - Math.exp(-dt / p.tau), ks = 1 - Math.exp(-dt / 0.7);
+  lidBase.up += (p.up - lidBase.up) * k; lidBase.lo += (p.lo - lidBase.lo) * k;
+  emo.pupil += (p.pupil - emo.pupil) * ks;
+  emo.led += (p.led - emo.led) * ks;
+  emo.sleepW += ((emo.cur === 'asleep' ? 1 : emo.cur === 'drowsy' ? 0.4 : 0) - emo.sleepW) * ks;
+  emo.alarmW += ((emo.cur === 'startled' ? 1 : 0) - emo.alarmW) * (1 - Math.exp(-dt / 0.15));
+  emo.col.lerp(v0c.set(p.col || '#' + (ledState[0]?.c.getHexString() || '18e6ff')), ks);
+  emo.pulseSpeed += (p.speed - emo.pulseSpeed) * ks; emo.pulseGain += (p.gain - emo.pulseGain) * ks;
+  uPulsePhase.value += dt * emo.pulseSpeed; uPulseGain.value = emo.pulseGain; uPulseCol.value.copy(emo.col);
 }
 
 // =====================================================================
@@ -690,7 +823,9 @@ const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0';
 const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
 const track = { on: false, kind: null, world: new THREE.Vector3(0, 0, 10), head: new THREE.Vector3(0, 0, 0.65), win: false,
   video: null, vtrack: null, pose: null, lastDet: 0, lastSeen: -10, prevGray: null, small: null,
-  useRoom: true, light: 0.55, lightReady: false, base: null, expo0: null };
+  useRoom: true, light: 0.55, lightReady: false, base: null, expo0: null,
+  refl: true, vtex: null, persons: 0, motionAvg: 0 };
+try { track.refl = localStorage.getItem('sentinelEyeRefl') !== 'off'; } catch {}
 const TAN = 2 * Math.tan(THREE.MathUtils.degToRad(62) / 2), CSS_PX_M = 0.0254 / 100;
 const LIN = new Float32Array(256).map((_, i) => Math.pow(i / 255, 2.2));
 async function startTracking() {
@@ -700,8 +835,10 @@ async function startTracking() {
     const v = document.createElement('video'); v.playsInline = true; v.muted = true; v.srcObject = stream; await v.play();
     Object.assign(track, { video: v, vtrack: stream.getVideoTracks()[0], on: true, base: null, expo0: null, lightReady: false });
     track.small = document.createElement('canvas'); track.small.width = 64; track.small.height = 48;
+    track.vtex = new THREE.VideoTexture(v); track.vtex.colorSpace = THREE.SRGBColorSpace;
+    reflTaps.forEach(n => n.value = track.vtex); uVidAsp.value = (v.videoHeight || 480) / (v.videoWidth || 640);
     $('camState').textContent = 'on'; $('camBtn').textContent = 'Stop camera'; $('camBtn').disabled = false; $('camBtn').classList.add('on');
-    $('winBtn').disabled = false; $('roomBtn').disabled = false; setRoom(track.useRoom);
+    $('winBtn').disabled = false; $('roomBtn').disabled = false; $('reflBtn').disabled = false; setRoom(track.useRoom); setRefl(track.refl);
     $('camStatus').textContent = 'loading pose model…';
     const mp = await import(MP + '/vision_bundle.mjs');
     const fs = await mp.FilesetResolver.forVisionTasks(MP + '/wasm');
@@ -717,6 +854,7 @@ async function startTracking() {
 function stopTracking() {
   track.on = false; track.kind = null; track.lightReady = false;
   track.vtrack?.stop(); track.video = null; track.vtrack = null;
+  reflTaps.forEach(n => n.value = blackTex); track.vtex?.dispose(); track.vtex = null; $('reflBtn').disabled = true; setRefl(track.refl);
   $('camState').textContent = 'off'; $('camBtn').textContent = 'Track me with the camera'; $('camBtn').classList.remove('on');
   $('camBox').style.display = 'none'; $('winBtn').disabled = true; $('roomBtn').disabled = true; setWindow(false); setRoom(track.useRoom);
 }
@@ -755,9 +893,15 @@ function updateTracking(t) {
   const d = sc.getImageData(0, 0, 64, 48).data, gray = new Uint8Array(64 * 48);
   for (let i = 0; i < gray.length; i++) gray[i] = (d[i * 4] + d[i * 4 + 1] * 2 + d[i * 4 + 2]) >> 2;
   measureLight(gray);
+  let sx = 0, sy = 0, n = 0;
+  if (track.prevGray) for (let i = 0; i < gray.length; i++) if (Math.abs(gray[i] - track.prevGray[i]) > 22) { sx += i % 64; sy += (i / 64) | 0; n++; }
+  const mf = n / gray.length;
+  if (mf > 0.22 && track.motionAvg < 0.05) emo.startle = 1;           // sudden big movement after stillness
+  track.motionAvg += (mf - track.motionAvg) * 0.15;
   let found = null;
   if (track.pose) {
     const res = track.pose.detectForVideo(v, now), ar = (v.videoHeight || 480) / (v.videoWidth || 640);
+    const cnt = (res.landmarks || []).length; if (cnt > track.persons) emo.newcomer = true; track.persons = cnt;
     let best = 0;
     for (const lm of res.landmarks || []) {
       const vis = i => (lm[i].visibility ?? 1) > 0.5, dist = (a, b) => Math.hypot(lm[a].x - lm[b].x, (lm[a].y - lm[b].y) * ar);
@@ -775,8 +919,6 @@ function updateTracking(t) {
     $('camStatus').textContent = `person · ${found.D.toFixed(1)} m`;
     prev.fillStyle = '#5fe3ff'; prev.beginPath(); prev.arc((1 - found.nx) * 96, found.ny * 72, 4, 0, 7); prev.fill();
   } else {
-    let sx = 0, sy = 0, n = 0;
-    if (track.prevGray) for (let i = 0; i < gray.length; i++) if (Math.abs(gray[i] - track.prevGray[i]) > 22) { sx += i % 64; sy += (i / 64) | 0; n++; }
     if (n > 60) {
       track.kind = 'motion'; track.lastSeen = t; headToWorld(sx / n / 64, sy / n / 48, 1.8); state.nearness = 0;
       $('camStatus').textContent = 'motion';
@@ -784,6 +926,10 @@ function updateTracking(t) {
     } else if (t - track.lastSeen > 1.2) { track.kind = null; $('camStatus').textContent = track.pose ? 'nobody in view' : 'loading pose model…'; }
   }
   track.prevGray = gray;
+}
+function setRefl(on) {
+  track.refl = on; $('reflBtn').classList.toggle('on', on && track.on);
+  try { localStorage.setItem('sentinelEyeRefl', on ? 'on' : 'off'); } catch {}
 }
 function setRoom(on) {
   track.useRoom = on; $('roomBtn').classList.toggle('on', on && track.on);
@@ -829,10 +975,22 @@ document.querySelectorAll('#quality button').forEach(b => b.classList.toggle('on
 $('camBtn').onclick = () => track.on ? stopTracking() : startTracking();
 $('winBtn').onclick = () => setWindow(!track.win);
 $('roomBtn').onclick = () => setRoom(!track.useRoom);
+$('reflBtn').onclick = () => setRefl(!track.refl);
+$('moodSel').onchange = e => { emo.manual = e.target.value; if (emo.manual !== 'auto') enterMood(emo.manual, performance.now() / 1000); else emo.lastPresence = performance.now() / 1000; };
 
 const canvas = renderer.domElement;
 let down = null;
-const setPointer = e => { state.pointer.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); state.lastPointerMove = performance.now() / 1000; };
+let lastPX = 0, lastPY = 0, lastPT = 0;
+const setPointer = e => {
+  const now = performance.now(), dtp = Math.max(now - lastPT, 1) / 1000;
+  if (lastPT && dtp < 0.1) {
+    const sp = Math.hypot(e.clientX - lastPX, e.clientY - lastPY) / dtp;
+    state.pointerSpeed += (sp - state.pointerSpeed) * 0.35;
+    if (state.pointerSpeed > 4200 && !track.on) emo.startle = 1;       // a fast swipe makes it jump
+  }
+  lastPX = e.clientX; lastPY = e.clientY; lastPT = now;
+  state.pointer.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); state.lastPointerMove = now / 1000;
+};
 canvas.addEventListener('pointermove', setPointer);
 canvas.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; setPointer(e); });
 canvas.addEventListener('pointerup', e => {
@@ -863,6 +1021,9 @@ renderer.setAnimationLoop(() => {
   $('lightVal').textContent = (track.on && track.useRoom && track.lightReady ? 'room · ' : '') + Math.round(light * 100) + '%';
   $('meter').firstElementChild.style.width = Math.min(light / 1.6 * 100, 100) + '%';
   pen.position.copy(camera.position); pen.intensity = state.flash * 120;
+  state.pointerSpeed *= Math.exp(-dt / 0.25);
+  updateMood(t, dt);
+  uRefl.value += ((track.on && track.refl && track.vtex ? 1 : 0) - uRefl.value) * (1 - Math.exp(-dt / 0.4));
   updateLeds(t, dt);
   updatePupil(t, dt);
   updateBlink(t);
@@ -870,7 +1031,7 @@ renderer.setAnimationLoop(() => {
   if (track.win) updateWindowCamera(); else controls.update();
   pipeline.render();
 });
-window.__eye = { U, state, camera, renderer, track, triggerBlink, setLids, controls, scene };
+window.__eye = { U, state, camera, renderer, track, triggerBlink, setLids, controls, scene, lidBase, MOOD_P, emo, enterMood, emitRipple, reflTaps, uRefl, THREE };
 </script>
 </body>
 </html>

@@ -11,6 +11,9 @@ A photoreal, wet human eye set into a living circuit board. It's built with thre
 - **Pupil light reflex.** About 200 ms latency, fast constriction and slow dilation, plus hippus (the small resting oscillation of the pupil). Tap or click for a penlight flash.
 - **Camera tracking (optional).** MediaPipe pose tracking follows the closest person anywhere in the room. It falls back to motion detection, then to wandering.
 - **Room light.** The camera doubles as a light meter. Dim the room and the pupil opens; shine a light at it and the pupil snaps down. The scene lighting follows your room too.
+- **Your reflection.** With the camera on, you see a ghost of yourself and your room in the wet cornea, mirror-reversed like a real reflection. It has an on/off toggle that's remembered between visits.
+- **Moods.** It dozes off when nobody's around and wakes up when you arrive. It gets curious (wider pupil, more glances), startles at sudden movement, and squints when you get too close or rest the cursor on it. You can also pick a mood by hand.
+- **The board is its nervous system.** Every blink sends a ring of light through the copper, fast eye movements fire pulses the way it looked, LEDs flash as the rings pass, and the whole board breathes slowly while it sleeps.
 - **3D window mode.** Head-coupled perspective, so the eye seems to come out of the screen.
 - **Your iris.** Presets plus custom outer and starburst colours. "New iris pattern" makes a unique one every time.
 - **Cyber board.** A dark procedural PCB with chips, SMD parts, copper traces with data pulses, and LEDs that blink and change colour (four moods). The LEDs near the eye cast real light, which glints on the cornea.

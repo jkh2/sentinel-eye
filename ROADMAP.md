@@ -27,20 +27,20 @@ Before adding more, confirm what we have works on real devices.
 - [x] First real-device test: works great on desktop; James's older phone struggles (accepted, see Principles)
 - [ ] Fix whatever turns up
 
-## 👁 Phase 1: It knows you're there
+## 👁 Phase 1: It knows you're there ✅ (shipped Dec 2026)
 
 The upgrades that make it feel aware. These come first because they change how the whole thing feels.
 
-- [ ] **Your reflection in its eye.** The webcam feed becomes a curved, blurred reflection on the wet cornea, so leaning in shows your face and room on the eye. It falls back to the studio reflection when the camera is off.
+- [x] **Your reflection in its eye.** The webcam feed becomes a curved, blurred reflection on the wet cornea, so leaning in shows your face and room on the eye. It falls back to the studio reflection when the camera is off.
   - An **on/off toggle** in the panel, so the reflection never has to be a distraction. The setting is remembered between visits, and the eye always looks complete with it off.
-- [ ] **Moods and a sleep cycle**, run by a small mood engine:
+- [x] **Moods and a sleep cycle**, run by a small mood engine:
   - **Asleep:** nobody around for a while. Heavy lids drift shut, blinks slow, the LEDs breathe slowly and dim.
   - **Waking:** someone appears. The eye snaps open with a quick look around, and the pupil dilates with interest.
   - **Curious:** a new person or a lot of movement. Wider pupil, more frequent glances.
   - **Startled:** sudden motion. Lids wide, fast darting looks, a short flash on the board.
   - **Suspicious:** someone gets very close. The lids narrow into a squint.
   - **Calm:** steady, relaxed attention.
-- [ ] **The board as its nervous system:**
+- [x] **The board as its nervous system:**
   - A blink sends a ripple of light outward through the LEDs
   - Fast eye movements fire data pulses down the traces, roughly in the direction it looked
   - The pulse speed and color follow its mood (calm cyan, curious amber, startled red)
