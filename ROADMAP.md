@@ -46,18 +46,18 @@ The upgrades that make it feel aware. These come first because they change how t
   - The pulse speed and color follow its mood (calm cyan, curious amber, startled red)
   - The LEDs breathe in sync with it while it sleeps
 
-## 💧 Phase 2: Realism pack
+## 💧 Phase 2: Realism pack ✅ (shipped Dec 2026)
 
 The details that make close-ups hold up.
 
-- [ ] **Light focusing on the iris.** The cornea focuses incoming light into a bright crescent on the far side of the iris, which moves as the light and gaze move.
-- [ ] **Depth in the iris.** Raised fibers with self-shadowing, so the iris looks sculpted, not painted.
-- [ ] **Iris wobble.** A brief shiver of the iris right after each fast eye movement.
-- [ ] **A living tear film:**
+- [x] **Light focusing on the iris.** The cornea focuses incoming light into a bright crescent on the far side of the iris, which moves as the light and gaze move.
+- [x] **Depth in the iris.** Raised fibers with self-shadowing, so the iris looks sculpted, not painted.
+- [x] **Iris wobble.** A brief shiver of the iris right after each fast eye movement.
+- [x] **A living tear film:**
   - Extra glossy right after each blink, slowly dulling until the next
   - A tear wells up and rolls down after a long stare without blinking, or after a bright flash
-- [ ] **A wet, fleshy seal** between the eyeball and the steel bezel, like the inspiration image
-- [ ] **Better lids:** more natural lash curl and clumping, and a moist edge along the lid rim
+- [x] **A wet, fleshy seal** between the eyeball and the steel bezel, like the inspiration image
+- [x] **Better lids:** more natural lash curl and clumping, and a moist edge along the lid rim
 
 ## 🤝 Phase 3: Social gaze
 

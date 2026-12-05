@@ -7,6 +7,9 @@ A photoreal, wet human eye set into a living circuit board. It's built with thre
 ## What it does
 
 - **Realistic eye, no textures.** Everything is procedural: the iris stroma (crossing fibres, starburst, collarette, crypts, furrows, limbal ring), the sclera with its veins, and the tear film. The iris is seen through a real refracting cornea (IOR 1.376), so it shifts with your viewing angle the way a real one does.
+- **Real optics.** The cornea focuses light into a glowing crescent on the far side of the iris, while the limbus shades the near side. The iris fibres have real relief and self-shadowing, and the iris wobbles for a split second after each fast eye movement.
+- **A living tear film.** It's glossiest right after a blink, then dulls and breaks up in patches the longer it goes without one. Stare it down, or hit it with the penlight, and a tear wells up and rolls over the bezel onto the board, leaving a wet trail that dries.
+- **Wet seal and lashes.** Pale, veined tissue joins the eyeball to the steel bezel, and the lids have curled, clumped lashes and a moist rim.
 - **Behaves like an eye.** Saccades with natural latency, smooth pursuit, microsaccades and tremor. Blinks at a natural rhythm, with occasional double blinks.
 - **Pupil light reflex.** About 200 ms latency, fast constriction and slow dilation, plus hippus (the small resting oscillation of the pupil). Tap or click for a penlight flash.
 - **Camera tracking (optional).** MediaPipe pose tracking follows the closest person anywhere in the room. It falls back to motion detection, then to wandering.

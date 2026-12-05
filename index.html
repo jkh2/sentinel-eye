@@ -100,7 +100,7 @@
 import * as THREE from 'three/webgpu';
 import {
   uniform, vec2, vec3, vec4, float, color, texture, attribute, positionLocal, positionWorld, normalLocal,
-  cameraPosition, modelWorldMatrixInverse, normalize, refract, reflect, normalWorld, dot, length, mix, smoothstep, clamp, exp, abs, pow,
+  cameraPosition, modelWorldMatrixInverse, normalize, refract, reflect, normalWorld, dot, length, dFdx, dFdy, positionView, normalView, cross, sign, cameraViewMatrix, mix, smoothstep, clamp, exp, abs, pow,
   max, min, sin, cos, select, pass, screenUV, bumpMap, mx_noise_float, mx_fractal_noise_float, mx_worley_noise_float
 } from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -459,6 +459,18 @@ for (let i = 0; i < 6; i++) {
 const socket = new THREE.Mesh(new THREE.CylinderGeometry(1.11, 1.0, 1.6, 64, 1, true).rotateX(Math.PI / 2),
   new THREE.MeshStandardNodeMaterial({ color: 0x1c0605, roughness: 0.5, side: THREE.BackSide }));
 socket.position.z = -0.8; scene.add(socket);
+// Wet, fleshy seal where the eyeball meets the steel (like a conjunctival fold)
+const sealGeo = new THREE.LatheGeometry([[0.878, 0.172], [0.9, 0.188], [0.94, 0.198], [0.985, 0.2], [1.02, 0.192], [1.04, 0.17], [1.045, 0.15]]
+  .map(([r, z]) => new THREE.Vector2(r, z)), 160).rotateX(Math.PI / 2);
+const sealN = mx_fractal_noise_float(positionLocal.mul(18.0), 3, 2.0, 0.5);
+const sealV = pow(smoothstep(0.9, 1.0, float(1).sub(abs(mx_fractal_noise_float(positionLocal.mul(22.0).add(3.0), 3, 2.0, 0.5)))), 2.0);
+const sealMat = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide, sheen: 0.5, sheenRoughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.05 });
+sealMat.sheenColor = new THREE.Color(0xffc0b0);
+const sealR = smoothstep(0.885, 1.035, length(positionLocal.xy));
+sealMat.colorNode = mix(mix(color(0xd8b2a6), color(0x8a3a33), sealR), color(0x8a221d), sealV.mul(0.45)).mul(sealN.mul(0.1).add(0.94))
+  .mul(mix(float(1), float(0.45), sealR.mul(sealR)));
+sealMat.roughnessNode = float(0.28).add(sealN.mul(0.08));
+const seal = new THREE.Mesh(sealGeo, sealMat); seal.receiveShadow = HIGH; scene.add(seal);
 
 // =====================================================================
 // The eye
@@ -503,7 +515,8 @@ const radial = length(P.xy), front = smoothstep(0.55, 0.7, P.z);
 const corneaMask = float(1).sub(smoothstep(LIMBUS_R - 0.03, LIMBUS_R + 0.015, radial)).mul(front);
 const Vr = refract(V, N, 1 / 1.376);
 const hit = P.add(Vr.mul(float(IRIS_Z).sub(P.z).div(min(Vr.z, -0.05))));
-const q = hit.xy, r = length(q), cs = q.div(max(r, 1e-4)), pr = U.pupil, S = U.seed;
+const uWobble = uniform(new THREE.Vector2()), uLightLocal = uniform(new THREE.Vector3(0.4, 0.5, 0.75)), uKeyLevel = uniform(1), uKeyDirW = uniform(new THREE.Vector3(0.4, 0.5, 0.75));
+const q = hit.xy.add(uWobble), r = length(q), cs = q.div(max(r, 1e-4)), pr = U.pupil, S = U.seed;
 const u = clamp(r.sub(pr).div(float(IRIS_R).sub(pr)), 0, 1);       // 0 at pupil edge → 1 at limbus
 const rot = (v, a) => vec2(v.x.mul(cos(a)).sub(v.y.mul(sin(a))), v.x.mul(sin(a)).add(v.y.mul(cos(a))));
 const wav = mx_noise_float(vec3(cs.mul(3.0), u.mul(2.0)).add(S)).mul(0.3);
@@ -530,6 +543,23 @@ iris = mix(iris, U.cDark, furrow);
 iris = mix(iris, U.cDark.mul(0.45), smoothstep(0.8, 1.0, u).mul(0.95));
 const ruff = float(1).sub(smoothstep(0.0, 0.045, u)).mul(mx_noise_float(vec3(cs.mul(40.0), 2.0)).mul(0.3).add(0.85));
 iris = mix(iris, color(0x1a0d06), ruff.mul(0.9));
+// Light the cornea focuses into a bright crescent on the far side of the iris, with the limbus shading the near side
+const Ld = normalize(uLightLocal.xy.add(vec2(1e-4, 0.0)));
+const obl = clamp(length(uLightLocal.xy), 0, 1).mul(smoothstep(-0.2, 0.3, uLightLocal.z)).mul(uKeyLevel);
+const alignL = dot(cs, Ld);
+const caustic = float(1).sub(smoothstep(-0.95, -0.35, alignL)).mul(smoothstep(0.42, 0.78, u)).mul(float(1).sub(smoothstep(0.9, 1.0, u))).mul(obl);
+const rimShadow = smoothstep(0.2, 0.9, alignL).mul(smoothstep(0.65, 1.0, u)).mul(obl);
+const causticGlow = iris.mul(caustic).mul(color(0xfff1e4)).mul(2.4);          // focused light adds its own glow
+iris = iris.mul(float(1).sub(rimShadow.mul(0.45)));
+// Relief: a height field from the stroma, lit with screen-space derivatives so the fibres look sculpted
+const irisH = coarse.mul(0.4).add(collar.mul(0.55)).sub(crypt.mul(0.75)).add(strands.mul(0.18)).sub(furrow.mul(0.3)).mul(0.0045);
+const vSx = dFdx(positionView), vSy = dFdy(positionView), vN = normalize(normalView);
+const rR1 = cross(vSy, vN), rR2 = cross(vN, vSx), fDet = dot(vSx, rR1);
+const vGrad = sign(fDet).mul(dFdx(irisH).mul(rR1).add(dFdy(irisH).mul(rR2)));
+const nRelief = normalize(abs(fDet).mul(vN).sub(vGrad));
+const lv = normalize(cameraViewMatrix.mul(vec4(uKeyDirW, 0)).xyz);
+const relief = clamp(dot(nRelief, lv).div(max(dot(vN, lv), 0.2)), 0.45, 1.6);
+iris = iris.mul(mix(float(1), relief, 0.85));
 iris = mix(vec3(0.003, 0.003, 0.004), iris, smoothstep(pr.sub(0.004), pr.add(0.004), r));
 iris = select(r.greaterThan(IRIS_R + 0.01), U.cDark.mul(0.25), iris);
 const warp = vec3(mx_noise_float(P.mul(2.0).add(S)), mx_noise_float(P.mul(2.0).add(S.yzx)), 0).mul(0.35);
@@ -559,10 +589,16 @@ const inFov = smoothstep(1.0, 0.45, length(ruv.sub(0.5).mul(vec2(2.0, 2.0)))).mu
 const fres = float(0.06).add(pow(float(1).sub(max(dot(Vw.negate(), Nw), 0)), 5.0).mul(0.94));
 const eyeMat = new THREE.MeshPhysicalNodeMaterial();
 eyeMat.colorNode = mix(mix(sclera, iris.mul(1.25), corneaMask), color(0x9aa3ad), limbalHaze).mul(socketAO.mul(0.9).add(0.1));
-eyeMat.roughnessNode = mix(float(0.3), float(0.02), corneaMask);
+// Living tear film: glossiest right after a blink, dulling and breaking up in patches the longer it goes without one
+const uWet = uniform(1);
+const dryness = float(1).sub(uWet);
+const breakup = smoothstep(0.6, 0.8, mx_noise_float(P.mul(7.0).add(S.zxy))).mul(smoothstep(0.45, 0.95, dryness));
+eyeMat.roughnessNode = mix(float(0.3).add(dryness.mul(0.08)), float(0.02).add(dryness.mul(0.035)).add(breakup.mul(0.13)), corneaMask);
 eyeMat.metalness = 0; eyeMat.ior = 1.376;
-eyeMat.clearcoatNode = float(1).sub(corneaMask); eyeMat.clearcoatRoughness = 0.035;
-eyeMat.emissiveNode = reflCol.mul(fres).mul(inFov).mul(uRefl).mul(mix(0.3, 1.0, corneaMask)).mul(socketAO).mul(1.5);
+eyeMat.clearcoatNode = float(1).sub(corneaMask).mul(mix(float(1), float(0.65), dryness));
+eyeMat.clearcoatRoughnessNode = mix(float(0.03), float(0.12), dryness).add(breakup.mul(0.1));
+eyeMat.emissiveNode = reflCol.mul(fres).mul(inFov).mul(uRefl).mul(mix(0.3, 1.0, corneaMask)).mul(socketAO).mul(1.5)
+  .add(causticGlow.mul(corneaMask).mul(select(r.greaterThan(IRIS_R), float(0), float(1))));
 const eyeCenter = new THREE.Vector3(0, 0, EYE_Z);
 const eye = new THREE.Group(); eye.position.copy(eyeCenter); scene.add(eye);
 const eyeMesh = new THREE.Mesh(buildEyeGeometry(HIGH ? 192 : 112), eyeMat);
@@ -600,23 +636,35 @@ const lidMat = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide, shee
 lidMat.sheenColor = new THREE.Color(0xffc8b8);
 lidMat.colorNode = mix(color(0xb07c6c).mul(skinN.mul(0.12).add(0.95)).mul(float(1).sub(wrinkle)), color(0xa45a54), lipA)
   .mul(smoothstep(-0.55, 0.15, positionWorld.z).mul(0.92).add(0.08));
-lidMat.roughnessNode = mix(float(0.55), float(0.14), lipA);
-lidMat.clearcoatNode = lipA.mul(0.8); lidMat.clearcoatRoughness = 0.1;
+lidMat.roughnessNode = mix(float(0.55), float(0.1), lipA);
+lidMat.clearcoatNode = lipA.mul(1.0); lidMat.clearcoatRoughness = 0.04;
 const lashMat = new THREE.MeshStandardNodeMaterial({ color: 0x1a110c, roughness: 0.55 });
 const lids = {};
 for (const upper of [true, false]) {
   const pivot = new THREE.Group(); pivot.position.copy(eyeCenter); scene.add(pivot);
   const mesh = new THREE.Mesh(buildLid(upper), lidMat); mesh.castShadow = HIGH; mesh.receiveShadow = HIGH; pivot.add(mesh);
-  const n = upper ? 80 : 46, lash = new THREE.InstancedMesh(new THREE.ConeGeometry(0.0075, 1, 5, 1).translate(0, 0.5, 0), lashMat, n);
-  const sg = upper ? 1 : -1, up = new THREE.Vector3(0, 1, 0);
-  for (let i = 0; i < n; i++) {
-    const b = (-0.5 + (i + Math.random() * 0.6) / n) * 2.25, al = sg * LIP * 0.9;
-    const nrm = new THREE.Vector3(Math.sin(b), Math.cos(b) * Math.sin(al), Math.cos(b) * Math.cos(al));
-    const tang = new THREE.Vector3(0, Math.cos(al), -Math.sin(al)).multiplyScalar(sg);
-    const dir = nrm.clone().addScaledVector(tang, upper ? 0.7 : 0.5).add(new THREE.Vector3(rand(-.15, .15), rand(-.1, .1), rand(-.1, .1))).normalize();
-    const len = (upper ? 0.24 : 0.13) * (0.65 + 0.35 * Math.cos(b * 0.9)) * rand(0.8, 1.15);
-    q0.setFromUnitVectors(up, dir);
-    m4.compose(nrm.clone().multiplyScalar(LID_R - 0.01), q0, new THREE.Vector3(1, len, 1)); lash.setMatrixAt(i, m4);
+  // curled lashes, grouped in small clumps whose tips lean together
+  const clumps = upper ? 32 : 20, per = upper ? 4 : 3, n = clumps * per;
+  const lashGeo = new THREE.ConeGeometry(0.0058, 1, 5, 8).translate(0, 0.5, 0);
+  { const p = lashGeo.attributes.position, curl = upper ? 0.075 : 0.035;
+    for (let k = 0; k < p.count; k++) { const yy = p.getY(k); p.setZ(k, p.getZ(k) + curl * yy * yy); } lashGeo.computeVertexNormals(); }
+  const lash = new THREE.InstancedMesh(lashGeo, lashMat, n);
+  const sg = upper ? 1 : -1, bx = new THREE.Vector3(), by = new THREE.Vector3(), bz = new THREE.Vector3(), cd = new THREE.Vector3();
+  let idx = 0;
+  for (let c = 0; c < clumps; c++) {
+    const bc = (-0.5 + (c + 0.5 + rand(-0.25, 0.25)) / clumps) * 2.25, al = sg * LIP * 0.9;
+    cd.set(rand(-0.12, 0.12), rand(-0.08, 0.08), rand(-0.08, 0.08));
+    const lenC = (upper ? 0.25 : 0.13) * (0.62 + 0.38 * Math.cos(bc * 0.9)) * rand(0.85, 1.12);
+    for (let k = 0; k < per; k++, idx++) {
+      const b = bc + rand(-0.018, 0.018);
+      const nrm = new THREE.Vector3(Math.sin(b), Math.cos(b) * Math.sin(al), Math.cos(b) * Math.cos(al));
+      const tang = new THREE.Vector3(0, Math.cos(al), -Math.sin(al)).multiplyScalar(sg);
+      by.copy(nrm).addScaledVector(tang, upper ? 0.62 : 0.45).add(cd).add(v0.set(rand(-.03, .03), rand(-.03, .03), rand(-.03, .03))).normalize();
+      bz.copy(tang).addScaledVector(by, -tang.dot(by)).normalize();      // curl away from the lid edge
+      bx.crossVectors(by, bz);
+      m4.makeBasis(bx, by, bz).scale(v0.set(1, lenC * rand(0.85, 1.1), 1)).setPosition(nrm.multiplyScalar(LID_R - 0.01));
+      lash.setMatrixAt(idx, m4);
+    }
   }
   mesh.add(lash); lids[upper ? 'up' : 'lo'] = mesh;
 }
@@ -657,10 +705,11 @@ function updatePupil(t, dt) {
   U.pupil.value = Math.max(pupilR, 0.07);
   $('pupilVal').textContent = (state.pupilMode === 'auto' ? 'auto · ' : '') + (pupilR / IRIS_R * 12).toFixed(1) + ' mm';
 }
-let blinkT = -1, nextBlink = 1.5, blinkAmt = 0, doubleBlink = false, blinkRippled = false;
+let blinkT = -1, nextBlink = 1.5, blinkAmt = 0, doubleBlink = false, blinkRippled = false, lastBlinkEnd = 0;
 function triggerBlink(t, delay = 0) { if (blinkT < 0) { blinkT = t + delay; doubleBlink = Math.random() < 0.15; } }
 function updateBlink(t) {
   if (blinkT < 0 && t > nextBlink && state.blinkRate > 0.01 && emo.p.blinkMul > 0) triggerBlink(t);
+  if (blinkT < 0 && t - lastBlinkEnd > 9 && emo.p.blinkMul > 0 && state.blinkRate > 0.01 && Math.random() < 0.01) triggerBlink(t);   // drying out: urge to blink
   if (blinkT >= 0 && t >= blinkT) {
     const e = t - blinkT, sd = emo.p.blinkDur, C = 0.075 * sd, H = 0.045 * sd, O = 0.17 * sd;
     if (!blinkRippled) { blinkRippled = true; if (emo.cur !== 'asleep') emitRipple(0, 0, 1, 0, 0, 0.9, emo.col, 3.6); }
@@ -668,7 +717,7 @@ function updateBlink(t) {
     else if (e < C + H) blinkAmt = 1;
     else if (e < C + H + O) blinkAmt = 1 - Math.pow((e - C - H) / O, 0.7);
     else {
-      blinkAmt = 0; blinkT = -1; blinkRippled = false;
+      blinkAmt = 0; blinkT = -1; blinkRippled = false; lastBlinkEnd = t;
       if (doubleBlink) { doubleBlink = false; blinkT = t + 0.09; }
       nextBlink = t + THREE.MathUtils.lerp(14, 1.6, state.blinkRate) * rand(0.4, 1.6) / Math.max(emo.p.blinkMul, 0.05);
     }
@@ -680,6 +729,12 @@ const gaze = new THREE.Vector3(0, 0, 1), want = new THREE.Vector3(0, 0, 1);
 const FWD = new THREE.Vector3(0, 0, 1), tmp = new THREE.Vector3(), ray = new THREE.Raycaster();
 const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -3.5);
 let saccade = null, nextMicro = 0, wanderAt = 0, lastSaccRipple = 0;
+const wob = { p: new THREE.Vector2(), v: new THREE.Vector2() }, v2 = new THREE.Vector2();
+function updateWobble(dt) {                                             // damped spring, ~7 Hz
+  const w = 2 * Math.PI * 7, z = 0.18, n = Math.ceil(dt / 0.004), h = dt / n;
+  for (let i = 0; i < n; i++) { wob.v.x += (-w * w * wob.p.x - 2 * z * w * wob.v.x) * h; wob.v.y += (-w * w * wob.p.y - 2 * z * w * wob.v.y) * h; wob.p.addScaledVector(wob.v, h); }
+  uWobble.value.copy(wob.p);
+}
 const wanderDir = new THREE.Vector3(0, 0, 1), micro = new THREE.Vector3(), MAX_ANGLE = THREE.MathUtils.degToRad(40);
 function clampDir(d) {
   if (d.angleTo(FWD) > MAX_ANGLE) { tmp.copy(d).projectOnPlane(FWD).normalize(); d.copy(FWD).multiplyScalar(Math.cos(MAX_ANGLE)).addScaledVector(tmp, Math.sin(MAX_ANGLE)); }
@@ -737,7 +792,11 @@ function updateGaze(t, dt) {
       saccade.to.copy(want);
       const k = Math.min((t - saccade.start) / saccade.dur, 1);
       gaze.copy(saccade.from).lerp(saccade.to, 1 - Math.pow(1 - k, 3)).normalize();
-      if (k >= 1) saccade = null;
+      if (k >= 1) {                                                      // the iris keeps going a hair, then settles
+        const imp = Math.min(gaze.angleTo(saccade.from) * 0.55, 0.2);
+        wob.v.addScaledVector(v2.set(saccade.to.x - saccade.from.x, saccade.to.y - saccade.from.y).normalize(), imp);
+        saccade = null;
+      }
     }
   } else gaze.lerp(want, 1 - Math.exp(-dt / (emo.cur === 'drowsy' ? 0.4 : locked ? 0.06 : 0.09))).normalize();   // smooth pursuit
   if (t > nextMicro) { micro.set(rand(-.5, .5), rand(-.5, .5), 0).multiplyScalar(0.012); nextMicro = t + rand(0.4, 1.3); }
@@ -822,6 +881,60 @@ function updateMood(t, dt) {
   emo.col.lerp(v0c.set(p.col || '#' + (ledState[0]?.c.getHexString() || '18e6ff')), ks);
   emo.pulseSpeed += (p.speed - emo.pulseSpeed) * ks; emo.pulseGain += (p.gain - emo.pulseGain) * ks;
   uPulsePhase.value += dt * emo.pulseSpeed; uPulseGain.value = emo.pulseGain; uPulseCol.value.copy(emo.col);
+}
+
+// =====================================================================
+// Tears: one wells up after a long stare or a bright flash, then rolls over the bezel onto the board
+// =====================================================================
+const tearMat = new THREE.MeshPhysicalNodeMaterial({ color: 0x1e2428, roughness: 0.01, metalness: 0, transparent: true, opacity: 0.4, specularIntensity: 1,
+  clearcoat: 1, clearcoatRoughness: 0.02, ior: 1.33, depthWrite: false });
+const tearGeo = new THREE.SphereGeometry(1, 24, 16);
+const tear = new THREE.Mesh(tearGeo, tearMat); tear.visible = false; tear.renderOrder = 5; scene.add(tear);
+const TRAIL = 60, trail = new THREE.InstancedMesh(tearGeo, tearMat, TRAIL); trail.count = 0; trail.renderOrder = 4; scene.add(trail);
+const trailPts = [];
+let tearState = null, lastTear = -99, tearAt = 0;
+function makeTearPath() {
+  const xo = (Math.random() < 0.5 ? -1 : 1) * rand(0.08, 0.32);
+  const onEye = (x, y, z) => v0.set(x, y, z).normalize().multiplyScalar(1.014).add(eyeCenter).clone();
+  return new THREE.CatmullRomCurve3([
+    onEye(xo, -0.8, 0.6), onEye(xo * 1.05, -0.86, 0.5),
+    new THREE.Vector3(xo * 1.12, -0.95, 0.235), new THREE.Vector3(xo * 1.22, -1.07, 0.245),
+    new THREE.Vector3(xo * 1.28, -1.12, 0.268), new THREE.Vector3(xo * 1.33, -1.33, 0.274),
+    new THREE.Vector3(xo * 1.38, -1.43, 0.232), new THREE.Vector3(xo * 1.4, -1.478, 0.14),
+    new THREE.Vector3(xo * 1.42, -1.515, 0.03), new THREE.Vector3(xo * 1.44, -1.8, 0.022), new THREE.Vector3(xo * 1.48, -2.7, 0.022),
+  ]);
+}
+function startTear(t) {
+  if (tearState || t - lastTear < 25 || emo.cur === 'asleep' || emo.cur === 'drowsy') return;
+  lastTear = t; const path = makeTearPath();
+  tearState = { t0: t, path, len: path.getLength(), lastU: 0 }; tear.visible = true;
+}
+const tq = new THREE.Quaternion(), tx = new THREE.Vector3(), ty = new THREE.Vector3(), tz = new THREE.Vector3(), tm = new THREE.Matrix4();
+function orientDrop(pos, tangent, sx, sy, sz, out) {
+  ty.copy(tangent).normalize();
+  tz.copy(pos).sub(eyeCenter).normalize().lerp(v0.set(0, 0, 1), THREE.MathUtils.smoothstep(pos.y, -0.88, -1.0)).normalize();   // eye normal → board normal
+  tz.addScaledVector(ty, -tz.dot(ty)).normalize(); tx.crossVectors(ty, tz);
+  return out.makeBasis(tx, ty, tz).scale(v0.set(sx, sy, sz)).setPosition(pos);
+}
+function updateTears(t) {
+  if (tearAt && t > tearAt) { tearAt = 0; startTear(t); }
+  if (t - lastBlinkEnd > 14 && blinkT < 0) startTear(t);              // stared too long without blinking
+  if (tearState) {
+    const e = t - tearState.t0;
+    let u = 0, size;
+    if (e < 1.8) size = 0.046 * THREE.MathUtils.smootherstep(e / 1.8, 0, 1);       // welling up
+    else { const s2 = e - 1.8; u = Math.min((0.06 * s2 + 0.22 * s2 * s2) / tearState.len, 1); size = 0.046 * (1 - 0.4 * u); }
+    const pos = tearState.path.getPointAt(u), tan = tearState.path.getTangentAt(u);
+    if (u >= 1) { tearState.endT ??= t; size *= Math.max(0, 1 - (t - tearState.endT) / 3); }
+    orientDrop(pos, tan, size * 0.85, size * (1.15 + u * 0.6), size * 0.45, tm); tear.matrixAutoUpdate = false; tear.matrix.copy(tm);
+    if (u - tearState.lastU > 0.012 && u < 1) { tearState.lastU = u; trailPts.push({ m: orientDrop(pos.clone(), tan.clone(), size * 0.45, size * 0.9, size * 0.22, new THREE.Matrix4()), t0: t }); if (trailPts.length > TRAIL) trailPts.shift(); }
+    if (tearState.endT && t - tearState.endT > 3) { tearState = null; tear.visible = false; }
+  }
+  // the wet trail slowly dries
+  let k = 0;
+  for (const p of trailPts) { const a = 1 - (t - p.t0) / 10; if (a <= 0) continue; tm.copy(p.m).scale(v0.set(a, a, a)); trail.setMatrixAt(k++, tm); }
+  while (trailPts.length && t - trailPts[0].t0 > 10) trailPts.shift();
+  trail.count = k; trail.instanceMatrix.needsUpdate = true;
 }
 
 // =====================================================================
@@ -1033,6 +1146,7 @@ canvas.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.client
 canvas.addEventListener('pointerup', e => {
   if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6 && performance.now() - down.t < 350) {
     state.flash = 1; if (Math.random() < 0.6) triggerBlink(performance.now() / 1000, 0.06);
+    if (Math.random() < 0.35 && !tearAt) tearAt = performance.now() / 1000 + 0.9;      // bright light can make it tear up
   }
   down = null;
 });
@@ -1065,10 +1179,15 @@ renderer.setAnimationLoop(() => {
   updatePupil(t, dt);
   updateBlink(t);
   updateGaze(t, dt);
+  updateWobble(dt);
+  updateTears(t);
+  uWet.value = emo.cur === 'asleep' ? 1 : 0.3 + 0.7 * Math.exp(-(t - lastBlinkEnd) / 6);
+  v0.copy(key.position).normalize(); uKeyDirW.value.copy(v0);
+  uLightLocal.value.copy(v0).applyQuaternion(tq.copy(eye.quaternion).invert()); uKeyLevel.value = Math.min(key.intensity / 2.6, 1.6);
   if (track.win) updateWindowCamera(); else controls.update();
   pipeline.render();
 });
-window.__eye = { U, state, camera, renderer, track, triggerBlink, setLids, controls, scene, lidBase, MOOD_P, emo, enterMood, emitRipple, reflTaps, uRefl, THREE };
+window.__eye = { U, state, camera, renderer, track, triggerBlink, setLids, controls, scene, lidBase, MOOD_P, startTear, wob, uWet, getTear: () => tearState, emo, enterMood, emitRipple, reflTaps, uRefl, THREE };
 </script>
 </body>
 </html>
