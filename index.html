@@ -861,7 +861,8 @@ function updateMood(t, dt) {
   // closeness: someone very near the camera, or the cursor resting right on the eye
   eyeNDC.copy(eyeCenter).project(camera);
   const onEye = Math.hypot(state.pointer.x - eyeNDC.x, (state.pointer.y - eyeNDC.y) / camera.aspect) < 0.11 && state.pointerSpeed < 300;
-  emo.hoverT = onEye && !track.on ? emo.hoverT + dt : 0;
+  const realCursor = state.lastPointerMove > 0 && t - state.lastPointerMove < 10;   // the default centre position isn't you hovering
+  emo.hoverT = onEye && realCursor && !track.on ? emo.hoverT + dt : 0;
   const close = track.on ? state.nearness : (emo.hoverT > 1.2 ? 1 : 0);
   const idle = t - emo.lastPresence, age = t - emo.since, c = emo.cur;
   let next = c;
