@@ -72,6 +72,7 @@ Making the eye contact feel human.
 
 - [x] **The closest person gets watched.** If someone walks in front of the first person, it switches once they're clearly closer, and doesn't flicker between people at similar distances.
 - [x] **Held or moving objects compete too.** About 30 kinds of things (cups, bottles, phones, books, fruit, toys, cats, dogs) are recognized, and their known sizes give their distance. Hold one out in front of your face and the eye follows it; pull it back and your face wins again. Still objects on a desk are ignored.
+- [x] **The doctor's penlight exam.** It follows a moving flashlight or lighter flame with smooth pursuit, constricts when the light is shone in, squints and tears under glare, and ignores still lamps.
 - [ ] **Later: true depth.** A browser depth model (like Depth Anything) would let any object compete, not just known kinds, including clear glass. It's heavier, so it's a later option.
 
 ## 🎧 Phase 4: Personal and sensory

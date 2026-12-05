@@ -698,7 +698,7 @@ const glanceScale = () => THREE.MathUtils.lerp(3.2, 0.6, state.lively);     // F
 const stimHist = []; let pupilR = 0.2;
 const effectiveLight = () => (track.on && track.useRoom && track.lightReady) ? track.light : state.light;
 function updatePupil(t, dt) {
-  const stim = effectiveLight() + state.flash * 1.2;
+  const stim = effectiveLight() + state.flash * 1.2 + (track.on ? Math.min(track.glare * 30, 1.4) : 0);   // light shone into the eye
   stimHist.push([t, stim]);
   while (stimHist.length > 2 && stimHist[1][0] < t - 0.22) stimHist.shift();       // ~200 ms reflex latency
   const s = clamp01(stimHist[0][1], 0, 1.6) / 1.6;
@@ -745,7 +745,7 @@ function clampDir(d) {
   return d;
 }
 const lookAtPoint = p => want.copy(p).sub(eyeCenter).normalize();
-const isLocked = t => track.on ? (track.kind === 'person' || track.kind === 'object') : (state.gazeMode === 'follow' && t - state.lastPointerMove < 5);
+const isLocked = t => track.on ? (track.kind === 'person' || track.kind === 'object' || track.kind === 'light') : (state.gazeMode === 'follow' && t - state.lastPointerMove < 5);
 function computeWant(t) {
   let mode = state.gazeMode;
   if (track.on) mode = track.kind ? 'track' : 'wander';
@@ -766,7 +766,7 @@ function computeWant(t) {
   if (t < emo.dartsUntil) {                                                                       // startled / waking: quick looks around
     if (t > emo.dartAt) { emo.dartDir.set(rand(-0.75, 0.75), rand(-0.45, 0.45), 1).normalize(); emo.dartAt = t + rand(0.12, 0.28); }
     want.copy(emo.dartDir);
-  } else if ((emo.cur === 'curious' || emo.cur === 'calm') && !(track.on && (track.kind === 'person' || track.kind === 'object'))) {
+  } else if ((emo.cur === 'curious' || emo.cur === 'calm') && !(track.on && (track.kind === 'person' || track.kind === 'object' || track.kind === 'light'))) {
     // locked on someone: watch intently; only a rare, brief break of eye contact when calm
     const locked = isLocked(t);
     if (t > emo.glanceAt) {
@@ -881,7 +881,12 @@ function updateMood(t, dt) {
   enterMood(next, t);
   // smooth everything toward the mood's targets
   const p = emo.p, k = 1 - Math.exp(-dt / p.tau), ks = 1 - Math.exp(-dt / 0.7);
-  lidBase.up += (p.up - lidBase.up) * k; lidBase.lo += (p.lo - lidBase.lo) * k;
+  const sq = track.on ? clamp01((track.glare - 0.006) / 0.03) : 0;   // glare: squint against it
+  const upT = p.up > 0.45 ? THREE.MathUtils.lerp(p.up, 0.42, sq) : p.up, loT = p.lo < -0.6 ? THREE.MathUtils.lerp(p.lo, -0.62, sq) : p.lo;
+  const kl = sq > 0.05 ? Math.max(k, 1 - Math.exp(-dt / 0.15)) : k;
+  lidBase.up += (upT - lidBase.up) * kl; lidBase.lo += (loT - lidBase.lo) * kl;
+  if (sq > 0.6) { track.glareSince ??= t; if (t - track.glareSince > 3 && !tearAt) tearAt = t + 0.3; } else track.glareSince = null;
+  if (sq > 0.3 && blinkT < 0 && Math.random() < dt * 0.6) triggerBlink(t);
   emo.interest *= Math.exp(-dt / 1.6);
   emo.pupil += (p.pupil + emo.interest - emo.pupil) * ks;
   emo.led += (p.led - emo.led) * ks;
@@ -955,7 +960,7 @@ const track = { on: false, kind: null, world: new THREE.Vector3(0, 0, 10), head:
   video: null, vtrack: null, pose: null, lastDet: 0, lastSeen: -10, prevGray: null, small: null,
   useRoom: true, light: 0.55, lightReady: false, base: null, expo0: null,
   refl: true, vtex: null, persons: 0, motionAvg: 0, lastPerson: -99, upCount: 0, downT: null, people: [], primary: null, nextId: 0,
-  det: null, objs: [], detTick: 0, targetId: null, switchN: 0, lastTargetT: -99 };
+  det: null, objs: [], detTick: 0, targetId: null, switchN: 0, lastTargetT: -99, mid: null, glare: 0, glareSince: null, prevKind: null };
 // Social gaze: where on the person to look, and when to look away
 const social = { sub: 'L', subUntil: 0, glance: null, glanceUntil: 0, nextBreak: 7, nextOther: 4, hand: null, waveT: 0, lastWaveAck: -99, handCool: 0, forceSacc: false };
 const sOut = new THREE.Vector3(), sv1 = new THREE.Vector3(), sv2 = new THREE.Vector3();
@@ -963,6 +968,24 @@ function imgToWorld(nx, ny, D, out) {        // camera-image point at distance D
   const vw = track.video?.videoWidth || 640, vh = track.video?.videoHeight || 480;
   const screenH = innerHeight * CSS_PX_M, s = viewHeight() / screenH;
   return out.set((0.5 - nx) * D * TAN * s, ((0.5 - ny) * D * TAN * (vh / vw) + screenH / 2 + 0.01) * s, D * s);
+}
+// Bright light sources (flashlight, lighter flame): blown-out pixels, minus lamps learned as background
+const LW = 160, LH = 120;
+const lightBg = { bg: new Uint8Array(LW * LH), run: new Uint16Array(LW * LH), start: null };
+function analyzeLight(md, t) {
+  if (lightBg.start == null) lightBg.start = t;
+  const learning = t - lightBg.start < 1.5;                         // whatever is already lit at start is background
+  let sx = 0, sy = 0, n = 0;
+  for (let i = 0; i < LW * LH; i++) {
+    const r = md[i * 4], g = md[i * 4 + 1], b = md[i * 4 + 2];
+    const hot = Math.max(r, g, b) >= 250 && (r * 0.3 + g * 0.59 + b * 0.11) > 200;
+    if (hot) {
+      if (learning) lightBg.bg[i] = 1;
+      if (++lightBg.run[i] > 150) lightBg.bg[i] = 1;                   // perfectly still for ~8 s: a lamp, not a flashlight
+      if (!lightBg.bg[i]) { sx += i % LW; sy += (i / LW) | 0; n++; }
+    } else { lightBg.run[i] = 0; if (lightBg.bg[i] && Math.random() < 0.002) lightBg.bg[i] = 0; }   // background slowly forgets
+  }
+  return n >= 5 ? { cx: sx / n / LW, cy: sy / n / LH, n, glare: n / (LW * LH) } : { n: 0, glare: 0 };
 }
 function chooseTarget(cands) {              // nearest wins, but only once it is clearly nearer for a moment (no flicker)
   const cur = track.targetId ? cands.find(c => c.id === track.targetId) : null;
@@ -1042,6 +1065,7 @@ async function startTracking() {
     const v = document.createElement('video'); v.playsInline = true; v.muted = true; v.srcObject = stream; await v.play();
     Object.assign(track, { video: v, vtrack: stream.getVideoTracks()[0], on: true, base: null, expo0: null, lightReady: false });
     track.small = document.createElement('canvas'); track.small.width = 64; track.small.height = 48;
+    track.mid = document.createElement('canvas'); track.mid.width = LW; track.mid.height = LH; lightBg.start = null; lightBg.bg.fill(0); lightBg.run.fill(0);
     track.vtex = new THREE.VideoTexture(v); track.vtex.colorSpace = THREE.SRGBColorSpace;
     reflTaps.forEach(n => n.value = track.vtex); uVidAsp.value = (v.videoHeight || 480) / (v.videoWidth || 640);
     $('camState').textContent = 'on'; $('camBtn').textContent = 'Stop camera'; $('camBtn').disabled = false; $('camBtn').classList.add('on');
@@ -1108,6 +1132,9 @@ function updateTracking(t) {
   const d = sc.getImageData(0, 0, 64, 48).data, gray = new Uint8Array(64 * 48);
   for (let i = 0; i < gray.length; i++) gray[i] = (d[i * 4] + d[i * 4 + 1] * 2 + d[i * 4 + 2]) >> 2;
   measureLight(gray);
+  const mc = track.mid.getContext('2d', { willReadFrequently: true }); mc.drawImage(v, 0, 0, LW, LH);
+  const lightSpot = analyzeLight(mc.getImageData(0, 0, LW, LH).data, t);
+  track.glare += (lightSpot.glare - track.glare) * 0.5;
   let sx = 0, sy = 0, n = 0;
   if (track.prevGray) for (let i = 0; i < gray.length; i++) if (Math.abs(gray[i] - track.prevGray[i]) > 22) { sx += i % 64; sy += (i / 64) | 0; n++; }
   const mf = n / gray.length;
@@ -1173,7 +1200,14 @@ function updateTracking(t) {
     if (tg?.kind === 'object') { objTarget = tg.ref; found = null; track.primary = null; }
     else { found = tg?.ref || null; track.primary = found; }
   }
-  if (objTarget) {                                                     // watching a held or moving object
+  if (lightSpot.n) {                                                   // a light: it follows it like a patient following a penlight
+    if (track.prevKind !== 'light') { fx.reset(); fy.reset(); fz.reset(); social.forceSacc = true; emo.interest = Math.max(emo.interest, 0.05); }
+    track.kind = 'light'; track.lastSeen = t; track.lastTargetT = t;
+    headToWorld(lightSpot.cx, lightSpot.cy, (found?.D ?? track.primary?.D ?? 0.8) * 0.75, t);
+    state.nearness = 0;
+    $('camStatus').textContent = `watching light${track.glare > 0.01 ? ' · glare' : ''}`;
+    prev.strokeStyle = '#ffe27a'; prev.lineWidth = 2; prev.beginPath(); prev.arc((1 - lightSpot.cx) * 96, lightSpot.cy * 72, 6, 0, 7); prev.stroke();
+  } else if (objTarget) {                                              // watching a held or moving object
     track.kind = 'object'; track.lastSeen = t; track.lastTargetT = t; headToWorld(objTarget.cx, objTarget.cy, objTarget.D, t);
     state.nearness = 0;
     $('camStatus').textContent = `watching ${objTarget.cls} · ${objTarget.D.toFixed(1)} m`;
@@ -1209,6 +1243,7 @@ function updateTracking(t) {
       prev.strokeStyle = '#ffae2a'; prev.beginPath(); prev.arc((1 - sx / n / 64) * 96, sy / n / 48 * 72, 5, 0, 7); prev.stroke();
     } else if (t - track.lastSeen > 1.2) { track.kind = null; $('camStatus').textContent = track.pose ? 'nobody in view' : 'loading pose model…'; }
   }
+  track.prevKind = track.kind;
   track.prevGray = gray;
 }
 function setRefl(on) {
@@ -1323,7 +1358,7 @@ renderer.setAnimationLoop(() => {
   if (track.win) updateWindowCamera(); else controls.update();
   pipeline.render();
 });
-window.__eye = { U, state, camera, renderer, track, triggerBlink, setLids, controls, scene, lidBase, MOOD_P, startTear, wob, uWet, getTear: () => tearState, social, imgToWorld, chooseTarget, emo, enterMood, emitRipple, reflTaps, uRefl, THREE };
+window.__eye = { U, state, camera, renderer, track, triggerBlink, setLids, controls, scene, lidBase, MOOD_P, startTear, wob, uWet, getTear: () => tearState, social, imgToWorld, chooseTarget, analyzeLight, lightBg, emo, enterMood, emitRipple, reflTaps, uRefl, THREE };
 </script>
 </body>
 </html>
