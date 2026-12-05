@@ -81,7 +81,7 @@
       <input type="range" id="pupil" min="0" max="100" value="45" style="margin-top:6px;display:none">
     </div>
     <div class="row"><label>Gaze</label>
-      <div class="seg" id="gazeMode"><button data-v="follow" class="on">Cursor</button><button data-v="you">At you</button><button data-v="wander">Wander</button></div>
+      <div class="seg" id="gazeMode"><button data-v="follow">Cursor</button><button data-v="you" class="on">At you</button><button data-v="wander">Wander</button></div>
       <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--dim);margin-top:8px"><span>Focused</span><span>Glances</span><span>Lively</span></div>
       <input type="range" id="lively" min="0" max="100" value="20">
     </div>
@@ -691,7 +691,7 @@ pipeline.outputNode = sceneColor.add(bloom(sceneColor, HIGH ? 0.55 : 0.45, 0.45,
 // =====================================================================
 // Behaviour: pupil, blinking, gaze
 // =====================================================================
-const state = { light: 0.55, pupilMode: 'auto', pupilManual: 0.45, flash: 0, gazeMode: 'follow',
+const state = { light: 0.55, pupilMode: 'auto', pupilManual: 0.45, flash: 0, gazeMode: 'you',
   lastPointerMove: -10, pointer: new THREE.Vector2(0, 0), blinkRate: 0.5, nearness: 0, pointerSpeed: 0, lively: 0.2 };
 try { const l = localStorage.getItem('sentinelEyeLively'); if (l != null) state.lively = +l; } catch {}
 const glanceScale = () => THREE.MathUtils.lerp(3.2, 0.6, state.lively);     // Focused: long, steady looks · Lively: busy, glancy
@@ -1315,7 +1315,9 @@ function seg(id, fn) {
   $(id).querySelectorAll('button').forEach(b => b.onclick = () => { $(id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); fn(b.dataset.v); });
 }
 seg('pupilMode', v => { state.pupilMode = v; $('pupil').style.display = v === 'manual' ? 'block' : 'none'; });
-seg('gazeMode', v => { state.gazeMode = v; state.lastPointerMove = performance.now() / 1000; });
+try { const g = localStorage.getItem('sentinelEyeGaze'); if (g) state.gazeMode = g; } catch {}
+document.querySelectorAll('#gazeMode button').forEach(b => b.classList.toggle('on', b.dataset.v === state.gazeMode));
+seg('gazeMode', v => { state.gazeMode = v; state.lastPointerMove = performance.now() / 1000; try { localStorage.setItem('sentinelEyeGaze', v); } catch {} });
 seg('ledMood', v => { mood = v; const t = performance.now() / 1000; ledState.forEach(s => { pickColor(s); s.next = t + rand(3, 12); }); });
 seg('quality', v => { try { localStorage.setItem('sentinelEyeQuality', v); } catch {} const url = new URL(location.href); url.searchParams.delete('q'); location.href = url.toString(); });
 document.querySelectorAll('#quality button').forEach(b => b.classList.toggle('on', b.dataset.v === QUALITY));
