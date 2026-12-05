@@ -70,6 +70,8 @@
         <button id="roomBtn" disabled title="The pupil and the scene lighting follow the light your camera sees">Room light</button>
         <button id="winBtn" disabled title="Perspective follows your head, so the eye seems to come out of the screen">3D window</button>
         <button id="reflBtn" disabled title="Your reflection in the wet cornea">Reflection</button>
+        <button id="objBtn" disabled title="Also track objects you hold up to show it (cups, phones, books, pets)">Objects</button>
+        <button id="litBtn" disabled title="Follow a moving flashlight or lighter, like a doctor's penlight exam">Penlight</button>
       </div>
     </div>
     <div class="row"><label>Mood <b id="moodVal">calm</b></label>
@@ -960,7 +962,7 @@ const track = { on: false, kind: null, world: new THREE.Vector3(0, 0, 10), head:
   video: null, vtrack: null, pose: null, lastDet: 0, lastSeen: -10, prevGray: null, small: null,
   useRoom: true, light: 0.55, lightReady: false, base: null, expo0: null,
   refl: true, vtex: null, persons: 0, motionAvg: 0, lastPerson: -99, upCount: 0, downT: null, people: [], primary: null, nextId: 0,
-  det: null, objs: [], detTick: 0, targetId: null, switchN: 0, lastTargetT: -99, mid: null, glare: 0, glareSince: null, prevKind: null, lightHits: 0, lastSpot: null, targetSeenT: -99, targetSince: -99, challenger: null, lightMv: 0, lightLastMove: -99 };
+  det: null, objs: [], detTick: 0, useObj: false, useLit: false, mp: null, fs: null, targetId: null, switchN: 0, lastTargetT: -99, mid: null, glare: 0, glareSince: null, prevKind: null, lightHits: 0, lastSpot: null, targetSeenT: -99, targetSince: -99, challenger: null, lightMv: 0, lightLastMove: -99 };
 // Social gaze: where on the person to look, and when to look away
 const social = { sub: 'L', subUntil: 0, glance: null, glanceUntil: 0, nextBreak: 7, nextOther: 4, hand: null, waveT: 0, lastWaveAck: -99, handCool: 0, forceSacc: false };
 const sOut = new THREE.Vector3(), sv1 = new THREE.Vector3(), sv2 = new THREE.Vector3();
@@ -1058,7 +1060,7 @@ function socialTarget(t) {
   const pt = social.sub === 'M' ? P.mouth : social.sub === 'L' ? P.eyeL : P.eyeR;
   return sOut.copy(track.world).add(off(pt));
 }
-try { track.refl = localStorage.getItem('sentinelEyeRefl') !== 'off'; } catch {}
+try { track.refl = localStorage.getItem('sentinelEyeRefl') !== 'off'; track.useObj = localStorage.getItem('sentinelEyeObj') === 'on'; track.useLit = localStorage.getItem('sentinelEyeLit') === 'on'; } catch {}
 const TAN = 2 * Math.tan(THREE.MathUtils.degToRad(62) / 2), CSS_PX_M = 0.0254 / 100;
 // One Euro filter: heavy smoothing when still (kills tracker jitter), light smoothing when moving (stays responsive)
 class OneEuro {
@@ -1093,29 +1095,45 @@ async function startTracking() {
     track.vtex = new THREE.VideoTexture(v); track.vtex.colorSpace = THREE.SRGBColorSpace;
     reflTaps.forEach(n => n.value = track.vtex); uVidAsp.value = (v.videoHeight || 480) / (v.videoWidth || 640);
     $('camState').textContent = 'on'; $('camBtn').textContent = 'Stop camera'; $('camBtn').disabled = false; $('camBtn').classList.add('on');
-    $('winBtn').disabled = false; $('roomBtn').disabled = false; $('reflBtn').disabled = false; setRoom(track.useRoom); setRefl(track.refl);
+    $('winBtn').disabled = false; $('roomBtn').disabled = false; $('reflBtn').disabled = false; $('objBtn').disabled = false; $('litBtn').disabled = false;
+    setRoom(track.useRoom); setRefl(track.refl); setObj(track.useObj); setLit(track.useLit);
     $('camStatus').textContent = 'loading pose model…';
     const mp = await import(MP + '/vision_bundle.mjs');
     const fs = await mp.FilesetResolver.forVisionTasks(MP + '/wasm');
     const opts = d => ({ baseOptions: { modelAssetPath: POSE_MODEL, delegate: d }, runningMode: 'VIDEO', numPoses: 3 });
     try { track.pose = await mp.PoseLandmarker.createFromOptions(fs, opts('GPU')); }
     catch { track.pose = await mp.PoseLandmarker.createFromOptions(fs, opts('CPU')); }
-    $('camStatus').textContent = 'loading object model…';
-    try {
-      const dopts = (d, q) => ({ baseOptions: { modelAssetPath: OBJ_MODEL(q), delegate: d }, runningMode: 'VIDEO', scoreThreshold: 0.35, maxResults: 8 });
-      try { track.det = await mp.ObjectDetector.createFromOptions(fs, dopts('GPU', 'float16')); }
-      catch { track.det = await mp.ObjectDetector.createFromOptions(fs, dopts('CPU', 'int8')); }
-    } catch (e) { console.warn('Object detector unavailable; tracking people only', e); }
+    track.mp = mp; track.fs = fs;
+    if (track.useObj) await ensureDetector();
     $('camStatus').textContent = 'watching…';
   } catch (e) {
     $('camStatus').textContent = (track.video ? 'pose model failed: ' : 'camera unavailable: ') + (e.name === 'NotAllowedError' ? 'permission denied' : e.message);
     $('camBtn').disabled = false; if (!track.video) { track.on = false; $('camState').textContent = 'off'; }
   }
 }
+async function ensureDetector() {          // the object model loads only when Objects is switched on
+  if (track.det || !track.mp) return;
+  $('camStatus').textContent = 'loading object model…';
+  try {
+    const dopts = (d, q) => ({ baseOptions: { modelAssetPath: OBJ_MODEL(q), delegate: d }, runningMode: 'VIDEO', scoreThreshold: 0.35, maxResults: 8 });
+    try { track.det = await track.mp.ObjectDetector.createFromOptions(track.fs, dopts('GPU', 'float16')); }
+    catch { track.det = await track.mp.ObjectDetector.createFromOptions(track.fs, dopts('CPU', 'int8')); }
+  } catch (e) { console.warn('Object detector unavailable; tracking people only', e); }
+}
+function setObj(on) {
+  track.useObj = on; $('objBtn').classList.toggle('on', on && track.on); if (!on) track.objs = [];
+  try { localStorage.setItem('sentinelEyeObj', on ? 'on' : 'off'); } catch {}
+  if (on && track.on) ensureDetector();
+}
+function setLit(on) {
+  track.useLit = on; $('litBtn').classList.toggle('on', on && track.on);
+  try { localStorage.setItem('sentinelEyeLit', on ? 'on' : 'off'); } catch {}
+}
 function stopTracking() {
   track.on = false; track.kind = null; track.lightReady = false; track.objs = []; track.targetId = null;
   track.vtrack?.stop(); track.video = null; track.vtrack = null;
   reflTaps.forEach(n => n.value = blackTex); track.vtex?.dispose(); track.vtex = null; $('reflBtn').disabled = true; setRefl(track.refl);
+  $('objBtn').disabled = true; $('litBtn').disabled = true; setObj(track.useObj); setLit(track.useLit);
   $('camState').textContent = 'off'; $('camBtn').textContent = 'Track me with the camera'; $('camBtn').classList.remove('on');
   $('camBox').style.display = 'none'; $('winBtn').disabled = true; $('roomBtn').disabled = true; setWindow(false); setRoom(track.useRoom);
 }
@@ -1206,7 +1224,7 @@ function updateTracking(t) {
     track.people = people;
     // held or moving objects (cups, phones, books, pets…) compete with people: whatever is nearest gets watched
     let objs = track.objs;
-    if (track.det && (track.detTick = (track.detTick + 1) % 2) === 0) {
+    if (track.useObj && track.det && (track.detTick = (track.detTick + 1) % 2) === 0) {
       const r2 = track.det.detectForVideo(v, now), vw = v.videoWidth || 640, vh = v.videoHeight || 480, fresh = [];
       for (const d of r2.detections || []) {
         const c = d.categories?.[0], real = c && HANDHELD[c.categoryName]; if (!real) continue;
@@ -1229,8 +1247,8 @@ function updateTracking(t) {
     }
     const eligible = o => o.hits >= 3 && o.score >= 0.5 && (ANIMALS[o.cls] ? t - o.lastMove < 2.5 : o.shown && t - o.lastMove < 4);
     const cands = people.map(p => ({ kind: 'person', ref: p, D: p.D, id: 'p' + p.id }))
-      .concat(objs.filter(eligible).map(o => ({ kind: 'object', ref: o, D: o.D, id: 'o' + o.id })));
-    if (lightCounts) cands.push({ kind: 'light', ref: lightSpot, D: 0.05, id: 'light' });   // a light that matters beats everything
+      .concat(track.useObj ? objs.filter(eligible).map(o => ({ kind: 'object', ref: o, D: o.D, id: 'o' + o.id })) : []);
+    if (lightCounts && track.useLit) cands.push({ kind: 'light', ref: lightSpot, D: 0.05, id: 'light' });   // Penlight mode: a moving light beats everything
     const prevTarget = track.targetId, tg = chooseTarget(cands, t);
     if (tg && prevTarget && tg.id !== prevTarget) { fx.reset(); fy.reset(); fz.reset(); social.forceSacc = true; emo.interest = Math.max(emo.interest, 0.04); }
     if (tg?.kind === 'hold') { found = null; objTarget = null; }        // target blinked out of detection: keep looking where it was
@@ -1337,6 +1355,8 @@ $('camBtn').onclick = () => track.on ? stopTracking() : startTracking();
 $('winBtn').onclick = () => setWindow(!track.win);
 $('roomBtn').onclick = () => setRoom(!track.useRoom);
 $('reflBtn').onclick = () => setRefl(!track.refl);
+$('objBtn').onclick = () => setObj(!track.useObj);
+$('litBtn').onclick = () => setLit(!track.useLit);
 $('moodSel').onchange = e => { emo.manual = e.target.value; if (emo.manual !== 'auto') enterMood(emo.manual, performance.now() / 1000); else emo.lastPresence = performance.now() / 1000; };
 
 const canvas = renderer.domElement;
