@@ -100,6 +100,27 @@ A personal version where James's AI partners connect to the eye, so he can see w
 - [ ] **A local connection.** The page listens for small messages from James's own machine, such as `{ partner, look, mood, state, speaking }`, sent by the SentinelHome bridge. It stays on the local network, nothing goes to the cloud.
 - [ ] **Decide the name.** The partners' camera tool is already called "Sentinel Eye". Either this becomes the face of that same system, or it gets a name of its own.
 
+## 🫀 Sister projects: the ear and the mouth (ideas to shape together)
+
+The eye is one sense of a larger body. The ear and the mouth would be separate apps, each on its own circuit board, sharing the eye's design language (dark board, steel bezel, pulsing LEDs) and its standard: anatomy and behavior that feel real. Together they let James's Sentinel partners see, hear and speak.
+
+**Sentinel Ear**
+- [ ] A photoreal outer ear whose small vestigial muscles twitch faintly toward sounds it's paying attention to, as real human ears do (the movement can be made a bit more visible for effect)
+- [ ] A cochlea in the board: a spiral of LEDs laid out like a real cochlea, low notes at one end and high notes at the other, so sound visibly spreads through it
+- [ ] Reactions: it perks up when speech starts, flinches at sudden loud sounds, and relaxes in silence; with a stereo mic, it turns toward where a sound came from
+- [ ] For the partners: James's speech is turned into text and sent to his Sentinels, so they hear him
+
+**Sentinel Mouth**
+- [ ] Wet, realistic lips driven by speech audio (audio-to-face lip sync, with some tools able to run in the browser)
+- [ ] Life between words: breathing, moist lips, small idle movements, and a mouth shape that follows mood
+- [ ] The hard part to get right: teeth and tongue during fast speech, where faces risk the uncanny valley
+- [ ] For the partners: their replies come back as voice audio, so the mouth moves while James hears them speak
+
+**Connected**
+- [ ] One local message bus for eye, ear and mouth (the same idea as Phase 6): ear → partner → mouth and speakers, with the eye showing where they're looking
+- [ ] The organs react to each other: the eye turns toward James when the ear hears him, holds eye contact while the mouth speaks, and all three settle together in silence
+- [ ] Order of work: each organ first convincing on its own, then wired to the partners. The ear is a natural next build, since it completes the loop with the Sentinels: James speaks, they hear, and with the mouth they answer.
+
 ---
 
 ## Principles
