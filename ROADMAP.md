@@ -68,6 +68,12 @@ Making the eye contact feel human.
 - [x] **It follows your hands.** Quick glances toward hands that move or wave (pose tracking already finds the hands).
 - [x] **Several people.** It glances between everyone in view, favoring whoever moved last or came closest.
 
+## 🎯 Phase 3.5: Nearest wins ✅ (shipped Dec 2026)
+
+- [x] **The closest person gets watched.** If someone walks in front of the first person, it switches once they're clearly closer, and doesn't flicker between people at similar distances.
+- [x] **Held or moving objects compete too.** About 30 kinds of things (cups, bottles, phones, books, fruit, toys, cats, dogs) are recognized, and their known sizes give their distance. Hold one out in front of your face and the eye follows it; pull it back and your face wins again. Still objects on a desk are ignored.
+- [ ] **Later: true depth.** A browser depth model (like Depth Anything) would let any object compete, not just known kinds, including clear glass. It's heavier, so it's a later option.
+
 ## 🎧 Phase 4: Personal and sensory
 
 - [ ] **Your own eye on the board.** Upload a close-up photo of an eye and it pulls the iris colors and pattern into the 3D eye.

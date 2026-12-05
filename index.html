@@ -745,7 +745,7 @@ function clampDir(d) {
   return d;
 }
 const lookAtPoint = p => want.copy(p).sub(eyeCenter).normalize();
-const isLocked = t => track.on ? track.kind === 'person' : (state.gazeMode === 'follow' && t - state.lastPointerMove < 5);
+const isLocked = t => track.on ? (track.kind === 'person' || track.kind === 'object') : (state.gazeMode === 'follow' && t - state.lastPointerMove < 5);
 function computeWant(t) {
   let mode = state.gazeMode;
   if (track.on) mode = track.kind ? 'track' : 'wander';
@@ -766,7 +766,7 @@ function computeWant(t) {
   if (t < emo.dartsUntil) {                                                                       // startled / waking: quick looks around
     if (t > emo.dartAt) { emo.dartDir.set(rand(-0.75, 0.75), rand(-0.45, 0.45), 1).normalize(); emo.dartAt = t + rand(0.12, 0.28); }
     want.copy(emo.dartDir);
-  } else if ((emo.cur === 'curious' || emo.cur === 'calm') && !(track.on && track.kind === 'person')) {
+  } else if ((emo.cur === 'curious' || emo.cur === 'calm') && !(track.on && (track.kind === 'person' || track.kind === 'object'))) {
     // locked on someone: watch intently; only a rare, brief break of eye contact when calm
     const locked = isLocked(t);
     if (t > emo.glanceAt) {
@@ -954,7 +954,8 @@ const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmar
 const track = { on: false, kind: null, world: new THREE.Vector3(0, 0, 10), head: new THREE.Vector3(0, 0, 0.65), win: false,
   video: null, vtrack: null, pose: null, lastDet: 0, lastSeen: -10, prevGray: null, small: null,
   useRoom: true, light: 0.55, lightReady: false, base: null, expo0: null,
-  refl: true, vtex: null, persons: 0, motionAvg: 0, lastPerson: -99, upCount: 0, downT: null, people: [], primary: null, nextId: 0 };
+  refl: true, vtex: null, persons: 0, motionAvg: 0, lastPerson: -99, upCount: 0, downT: null, people: [], primary: null, nextId: 0,
+  det: null, objs: [], detTick: 0, targetId: null, switchN: 0, lastTargetT: -99 };
 // Social gaze: where on the person to look, and when to look away
 const social = { sub: 'L', subUntil: 0, glance: null, glanceUntil: 0, nextBreak: 7, nextOther: 4, hand: null, waveT: 0, lastWaveAck: -99, handCool: 0, forceSacc: false };
 const sOut = new THREE.Vector3(), sv1 = new THREE.Vector3(), sv2 = new THREE.Vector3();
@@ -962,6 +963,15 @@ function imgToWorld(nx, ny, D, out) {        // camera-image point at distance D
   const vw = track.video?.videoWidth || 640, vh = track.video?.videoHeight || 480;
   const screenH = innerHeight * CSS_PX_M, s = viewHeight() / screenH;
   return out.set((0.5 - nx) * D * TAN * s, ((0.5 - ny) * D * TAN * (vh / vw) + screenH / 2 + 0.01) * s, D * s);
+}
+function chooseTarget(cands) {              // nearest wins, but only once it is clearly nearer for a moment (no flicker)
+  const cur = track.targetId ? cands.find(c => c.id === track.targetId) : null;
+  let best = null; for (const c of cands) if (!best || c.D < best.D) best = c;
+  if (!best) return null;
+  if (!cur) { track.targetId = best.id; track.switchN = 0; return best; }
+  if (best !== cur && best.D < cur.D * 0.85) { if (++track.switchN >= 3) { track.targetId = best.id; track.switchN = 0; return best; } }
+  else track.switchN = 0;
+  return cur;
 }
 function socialTarget(t) {
   const P = track.primary;
@@ -1018,6 +1028,12 @@ class OneEuro {
   reset() { this.t = null; }
 }
 const fx = new OneEuro(0.9, 1.2), fy = new OneEuro(0.9, 1.2), fz = new OneEuro(0.5, 0.6);
+// Things worth watching, with their typical size: apparent size in the image then gives distance
+const HANDHELD = { cup: 0.1, 'wine glass': 0.18, bottle: 0.24, 'cell phone': 0.15, remote: 0.18, book: 0.22, scissors: 0.18,
+  'teddy bear': 0.3, banana: 0.19, apple: 0.08, orange: 0.08, 'sports ball': 0.22, toothbrush: 0.18, 'hair drier': 0.22,
+  fork: 0.19, spoon: 0.17, knife: 0.2, bowl: 0.16, donut: 0.1, sandwich: 0.12, mouse: 0.11, cat: 0.45, dog: 0.6, bird: 0.2,
+  umbrella: 0.8, frisbee: 0.25, 'baseball bat': 0.8, 'tennis racket': 0.68, vase: 0.25, clock: 0.3, carrot: 0.18, 'hot dog': 0.18 };
+const OBJ_MODEL = q => `https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/${q}/1/efficientdet_lite0.tflite`;
 const LIN = new Float32Array(256).map((_, i) => Math.pow(i / 255, 2.2));
 async function startTracking() {
   $('camBtn').disabled = true; $('camBox').style.display = 'flex'; $('camStatus').textContent = 'asking for camera…';
@@ -1036,6 +1052,12 @@ async function startTracking() {
     const opts = d => ({ baseOptions: { modelAssetPath: POSE_MODEL, delegate: d }, runningMode: 'VIDEO', numPoses: 3 });
     try { track.pose = await mp.PoseLandmarker.createFromOptions(fs, opts('GPU')); }
     catch { track.pose = await mp.PoseLandmarker.createFromOptions(fs, opts('CPU')); }
+    $('camStatus').textContent = 'loading object model…';
+    try {
+      const dopts = (d, q) => ({ baseOptions: { modelAssetPath: OBJ_MODEL(q), delegate: d }, runningMode: 'VIDEO', scoreThreshold: 0.35, maxResults: 8 });
+      try { track.det = await mp.ObjectDetector.createFromOptions(fs, dopts('GPU', 'float16')); }
+      catch { track.det = await mp.ObjectDetector.createFromOptions(fs, dopts('CPU', 'int8')); }
+    } catch (e) { console.warn('Object detector unavailable; tracking people only', e); }
     $('camStatus').textContent = 'watching…';
   } catch (e) {
     $('camStatus').textContent = (track.video ? 'pose model failed: ' : 'camera unavailable: ') + (e.name === 'NotAllowedError' ? 'permission denied' : e.message);
@@ -1043,7 +1065,7 @@ async function startTracking() {
   }
 }
 function stopTracking() {
-  track.on = false; track.kind = null; track.lightReady = false;
+  track.on = false; track.kind = null; track.lightReady = false; track.objs = []; track.targetId = null;
   track.vtrack?.stop(); track.video = null; track.vtrack = null;
   reflTaps.forEach(n => n.value = blackTex); track.vtex?.dispose(); track.vtex = null; $('reflBtn').disabled = true; setRefl(track.refl);
   $('camState').textContent = 'off'; $('camBtn').textContent = 'Track me with the camera'; $('camBtn').classList.remove('on');
@@ -1095,7 +1117,7 @@ function updateTracking(t) {
     emo.startle = 1; track.lastStartle = t;                            // a truly sudden movement after stillness
   }
   track.motionAvg += (mf - track.motionAvg) * 0.15;
-  let found = null;
+  let found = null, objTarget = null;
   if (track.pose) {
     const res = track.pose.detectForVideo(v, now), ar = (v.videoHeight || 480) / (v.videoWidth || 640);
     const cnt = (res.landmarks || []).length;
@@ -1125,12 +1147,40 @@ function updateTracking(t) {
       p.handSpeed = [0, 1].map(k => p.wrists[k] && q.wrists[k] ? Math.hypot(p.wrists[k].x - q.wrists[k].x - hdx, p.wrists[k].y - q.wrists[k].y - hdy) / dtDet : 0);
     }
     track.people = people;
-    let bestS = -1;                                                      // who it watches: closest and most active, and it sticks with them
-    for (const p of people) { const sc = p.size * 4 + Math.min(p.energy, 1.5) * 0.8 + (track.primary && p.id === track.primary.id ? 0.35 : 0); if (sc > bestS) { bestS = sc; found = p; } }
-    if (found && track.primary && found.id !== track.primary.id) { fx.reset(); fy.reset(); fz.reset(); social.forceSacc = true; }
-    track.primary = found;
+    // held or moving objects (cups, phones, books, pets…) compete with people: whatever is nearest gets watched
+    let objs = track.objs;
+    if (track.det && (track.detTick = (track.detTick + 1) % 2) === 0) {
+      const r2 = track.det.detectForVideo(v, now), vw = v.videoWidth || 640, vh = v.videoHeight || 480, fresh = [];
+      for (const d of r2.detections || []) {
+        const c = d.categories?.[0], real = c && HANDHELD[c.categoryName]; if (!real) continue;
+        const b = d.boundingBox, sizeN = Math.max(b.width, b.height) / vw;
+        const o = { cls: c.categoryName, cx: (b.originX + b.width / 2) / vw, cy: (b.originY + b.height / 2) / vh,
+          bx: b.originX / vw, by: b.originY / vh, bw: b.width / vw, bh: b.height / vh, D: clamp01(real / (sizeN * TAN), 0.15, 6) };
+        let q = null, bd = 0.15;
+        for (const p of track.objs) if (p.cls === o.cls) { const dd = Math.hypot(p.cx - o.cx, p.cy - o.cy); if (dd < bd) { bd = dd; q = p; } }
+        o.id = q ? q.id : ++track.nextId; o.firstSeen = q ? q.firstSeen : t;
+        o.lastMove = q ? (bd > 0.012 ? t : q.lastMove) : t - 99;
+        if (q) o.D = q.D * 0.6 + o.D * 0.4;
+        fresh.push(o);
+      }
+      objs = track.objs = fresh;
+    }
+    for (const o of objs) o.held = people.some(p => p.wrists.some(w => w && w.x > o.bx - o.bw * 0.4 && w.x < o.bx + o.bw * 1.4 && w.y > o.by - o.bh * 0.4 && w.y < o.by + o.bh * 1.4));
+    const cands = people.map(p => ({ kind: 'person', ref: p, D: p.D, id: 'p' + p.id }))
+      .concat(objs.filter(o => (o.held || t - o.lastMove < 2.5) && t - o.firstSeen > 0.25).map(o => ({ kind: 'object', ref: o, D: o.D, id: 'o' + o.id })));
+    const prevTarget = track.targetId, tg = chooseTarget(cands);
+    if (tg && prevTarget && tg.id !== prevTarget) { fx.reset(); fy.reset(); fz.reset(); social.forceSacc = true; emo.interest = Math.max(emo.interest, 0.04); }
+    if (tg?.kind === 'object') { objTarget = tg.ref; found = null; track.primary = null; }
+    else { found = tg?.ref || null; track.primary = found; }
   }
-  if (found) {
+  if (objTarget) {                                                     // watching a held or moving object
+    track.kind = 'object'; track.lastSeen = t; track.lastTargetT = t; headToWorld(objTarget.cx, objTarget.cy, objTarget.D, t);
+    state.nearness = 0;
+    $('camStatus').textContent = `watching ${objTarget.cls} · ${objTarget.D.toFixed(1)} m`;
+    prev.strokeStyle = '#7dffb0'; prev.lineWidth = 1.5;
+    prev.strokeRect((1 - objTarget.bx - objTarget.bw) * 96, objTarget.by * 72, objTarget.bw * 96, objTarget.bh * 72);
+  } else if (found) {
+    track.lastTargetT = t;
     if (t - track.lastPerson > 2.5 && emo.cur !== 'asleep' && emo.cur !== 'drowsy') { emo.newcomer = true; triggerBlink(t, 0.08); doubleBlink = true; }   // "there you are"
     track.kind = 'person'; track.lastSeen = t; track.lastPerson = t; headToWorld(found.nx, found.ny, found.D, t);
     const vz = fz.dx, sp = Math.hypot(fx.dx, fy.dx, vz);
@@ -1150,8 +1200,8 @@ function updateTracking(t) {
     }
     $('camStatus').textContent = `${track.people.length > 1 ? track.people.length + ' people · ' : 'person · '}${found.D.toFixed(1)} m${social.waveT > 0.4 ? ' · wave' : ''}`;
     prev.fillStyle = '#5fe3ff'; prev.beginPath(); prev.arc((1 - found.nx) * 96, found.ny * 72, 4, 0, 7); prev.fill();
-  } else if (t - track.lastPerson < 1.5) {
-    track.kind = 'person';                                               // brief dropout: keep watching where they were
+  } else if (t - track.lastTargetT < 1.5) {
+    // brief dropout: keep watching where they (or it) were
   } else {
     if (n > 60) {
       track.kind = 'motion'; track.lastSeen = t; headToWorld(sx / n / 64, sy / n / 48, 1.8, t); state.nearness = 0;
@@ -1273,7 +1323,7 @@ renderer.setAnimationLoop(() => {
   if (track.win) updateWindowCamera(); else controls.update();
   pipeline.render();
 });
-window.__eye = { U, state, camera, renderer, track, triggerBlink, setLids, controls, scene, lidBase, MOOD_P, startTear, wob, uWet, getTear: () => tearState, social, imgToWorld, emo, enterMood, emitRipple, reflTaps, uRefl, THREE };
+window.__eye = { U, state, camera, renderer, track, triggerBlink, setLids, controls, scene, lidBase, MOOD_P, startTear, wob, uWet, getTear: () => tearState, social, imgToWorld, chooseTarget, emo, enterMood, emitRipple, reflTaps, uRefl, THREE };
 </script>
 </body>
 </html>
