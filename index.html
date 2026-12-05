@@ -761,7 +761,7 @@ const MOOD_P = {
 const emo = { cur: 'calm', since: 0, manual: 'auto', p: MOOD_P.calm, lastPresence: 0, wasPresent: true, hoverT: 0,
   pupil: 0, led: 1, sleepW: 0, alarmW: 0, col: new THREE.Color(0x18e6ff), pulseSpeed: 2.2, pulseGain: 1,
   dartsUntil: 0, dartAt: 0, dartDir: new THREE.Vector3(0, 0, 1), glanceAt: 3, glanceUntil: 0, glanceDir: new THREE.Vector3(0, 0, 1),
-  startle: 0, newcomer: false };
+  startle: 0, newcomer: false, interest: 0 };
 let ripIdx = 0;
 function emitRipple(x, y, dx, dy, focus, strength, col, speed = 4) {
   const r = ripples[ripIdx++ % RIPPLES];
@@ -814,7 +814,8 @@ function updateMood(t, dt) {
   // smooth everything toward the mood's targets
   const p = emo.p, k = 1 - Math.exp(-dt / p.tau), ks = 1 - Math.exp(-dt / 0.7);
   lidBase.up += (p.up - lidBase.up) * k; lidBase.lo += (p.lo - lidBase.lo) * k;
-  emo.pupil += (p.pupil - emo.pupil) * ks;
+  emo.interest *= Math.exp(-dt / 1.6);
+  emo.pupil += (p.pupil + emo.interest - emo.pupil) * ks;
   emo.led += (p.led - emo.led) * ks;
   emo.sleepW += ((emo.cur === 'asleep' ? 1 : emo.cur === 'drowsy' ? 0.4 : 0) - emo.sleepW) * ks;
   emo.alarmW += ((emo.cur === 'startled' ? 1 : 0) - emo.alarmW) * (1 - Math.exp(-dt / 0.15));
@@ -834,6 +835,20 @@ const track = { on: false, kind: null, world: new THREE.Vector3(0, 0, 10), head:
   refl: true, vtex: null, persons: 0, motionAvg: 0, lastPerson: -99, upCount: 0, downT: null };
 try { track.refl = localStorage.getItem('sentinelEyeRefl') !== 'off'; } catch {}
 const TAN = 2 * Math.tan(THREE.MathUtils.degToRad(62) / 2), CSS_PX_M = 0.0254 / 100;
+// One Euro filter: heavy smoothing when still (kills tracker jitter), light smoothing when moving (stays responsive)
+class OneEuro {
+  constructor(minCut, beta, dCut = 1.0) { Object.assign(this, { minCut, beta, dCut, x: null, dx: 0, t: null }); }
+  alpha(c, dt) { const tau = 1 / (2 * Math.PI * c); return 1 / (1 + tau / dt); }
+  filter(x, t) {
+    if (this.t == null) { this.x = x; this.t = t; this.dx = 0; return x; }
+    const dt = Math.max(t - this.t, 1e-3); this.t = t;
+    this.dx += this.alpha(this.dCut, dt) * ((x - this.x) / dt - this.dx);
+    this.x += this.alpha(this.minCut + this.beta * Math.abs(this.dx), dt) * (x - this.x);
+    return this.x;
+  }
+  reset() { this.t = null; }
+}
+const fx = new OneEuro(0.9, 1.2), fy = new OneEuro(0.9, 1.2), fz = new OneEuro(0.5, 0.6);
 const LIN = new Float32Array(256).map((_, i) => Math.pow(i / 255, 2.2));
 async function startTracking() {
   $('camBtn').disabled = true; $('camBox').style.display = 'flex'; $('camStatus').textContent = 'asking for camera…';
@@ -865,11 +880,13 @@ function stopTracking() {
   $('camState').textContent = 'off'; $('camBtn').textContent = 'Track me with the camera'; $('camBtn').classList.remove('on');
   $('camBox').style.display = 'none'; $('winBtn').disabled = true; $('roomBtn').disabled = true; setWindow(false); setRoom(track.useRoom);
 }
-function headToWorld(nx, ny, D) {
+function headToWorld(nx, ny, D, t = performance.now() / 1000) {
   const vw = track.video.videoWidth || 640, vh = track.video.videoHeight || 480;
   const screenH = innerHeight * CSS_PX_M, s = viewHeight() / screenH;
   const Xm = (0.5 - nx) * D * TAN, Ym = (0.5 - ny) * D * TAN * (vh / vw) + screenH / 2 + 0.01;   // webcam sits above the screen
-  track.head.lerp(v0.set(Xm, Ym, D), 0.45);
+  if (t - (track.lastFilt ?? -9) > 1.0) { fx.reset(); fy.reset(); fz.reset(); }   // fresh start after a gap
+  track.lastFilt = t;
+  track.head.set(fx.filter(Xm, t), fy.filter(Ym, t), fz.filter(D, t));
   track.world.set(track.head.x * s, track.head.y * s, track.head.z * s);
 }
 // Room light: webcams auto-expose, so combine absolute level, change against a slow baseline
@@ -905,7 +922,7 @@ function updateTracking(t) {
   const mf = n / gray.length;
   const lightJump = Math.abs(track.light - (track.lastLight ?? track.light)) > 0.15; track.lastLight = track.light;
   const personNow = t - track.lastPerson < 1.0;
-  if (mf > (personNow ? 0.55 : 0.35) && track.motionAvg < 0.03 && !lightJump && t - (track.lastStartle ?? -99) > 15) {
+  if (mf > (personNow ? 0.42 : 0.3) && track.motionAvg < 0.04 && !lightJump && t - (track.lastStartle ?? -99) > 10) {
     emo.startle = 1; track.lastStartle = t;                            // a truly sudden movement after stillness
   }
   track.motionAvg += (mf - track.motionAvg) * 0.15;
@@ -927,7 +944,12 @@ function updateTracking(t) {
     }
   }
   if (found) {
-    track.kind = 'person'; track.lastSeen = t; track.lastPerson = t; headToWorld(found.nx, found.ny, found.D);
+    if (t - track.lastPerson > 2.5 && emo.cur !== 'asleep' && emo.cur !== 'drowsy') { emo.newcomer = true; triggerBlink(t, 0.08); doubleBlink = true; }   // "there you are"
+    track.kind = 'person'; track.lastSeen = t; track.lastPerson = t; headToWorld(found.nx, found.ny, found.D, t);
+    const vz = fz.dx, sp = Math.hypot(fx.dx, fy.dx, vz);
+    if (vz < -0.4 && t - (track.lastApproach ?? -9) > 4) { track.lastApproach = t; emo.interest = 0.06; if (Math.random() < 0.5) triggerBlink(t, 0.05); }   // you step closer: interest
+    if (sp > 0.55) track.wasMoving = true;
+    else if (track.wasMoving && sp < 0.12) { track.wasMoving = false; if (Math.random() < 0.55) triggerBlink(t, 0.12); }   // you stop: a settling blink
     state.nearness = clamp01((0.6 - found.D) / 0.4);
     $('camStatus').textContent = `person · ${found.D.toFixed(1)} m`;
     prev.fillStyle = '#5fe3ff'; prev.beginPath(); prev.arc((1 - found.nx) * 96, found.ny * 72, 4, 0, 7); prev.fill();
@@ -935,7 +957,7 @@ function updateTracking(t) {
     track.kind = 'person';                                               // brief dropout: keep watching where they were
   } else {
     if (n > 60) {
-      track.kind = 'motion'; track.lastSeen = t; headToWorld(sx / n / 64, sy / n / 48, 1.8); state.nearness = 0;
+      track.kind = 'motion'; track.lastSeen = t; headToWorld(sx / n / 64, sy / n / 48, 1.8, t); state.nearness = 0;
       $('camStatus').textContent = 'motion';
       prev.strokeStyle = '#ffae2a'; prev.beginPath(); prev.arc((1 - sx / n / 64) * 96, sy / n / 48 * 72, 5, 0, 7); prev.stroke();
     } else if (t - track.lastSeen > 1.2) { track.kind = null; $('camStatus').textContent = track.pose ? 'nobody in view' : 'loading pose model…'; }
