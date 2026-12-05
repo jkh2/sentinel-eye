@@ -1,6 +1,6 @@
 # Sentinel Eye
 
-A photoreal, wet human eye set into a living circuit board. It watches you, follows you around the room, and its pupil breathes with the light. Built with three.js, WebGPU and TSL node shaders, it falls back to WebGL2 automatically.
+A photoreal, wet human eye set into a living circuit board. It watches you, follows you around the room, and its pupil reacts to the light. Built with three.js, WebGPU and TSL node shaders, it falls back to WebGL2 automatically.
 
 **Live:** https://jameskeithharwood.com/sentinel-eye/
 
