@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Sentinel Eye</title>
+<style>
+  :root { --fg:#e8ecf2; --dim:#8b95a5; --panel:rgba(14,17,24,.78); --line:rgba(255,255,255,.08); --accent:#7fb2ff; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:#05060a; color:var(--fg); font:13px/1.4 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; overflow:hidden; touch-action:none; }
+  canvas { display:block; }
+  #hud { position:fixed; top:14px; left:14px; width:248px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 14px; backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); user-select:none; transition:transform .25s; }
+  #hud.closed .body { display:none; }
+  #hud header { display:flex; align-items:center; justify-content:space-between; cursor:pointer; }
+  #hud h1 { font-size:14px; letter-spacing:.14em; margin:0; font-weight:600; text-transform:uppercase; }
+  #hud h1 span { color:var(--accent); }
+  #badge { font-size:10px; padding:2px 6px; border-radius:6px; border:1px solid var(--line); color:var(--dim); }
+  .row { margin-top:11px; }
+  .row label { display:flex; justify-content:space-between; color:var(--dim); font-size:11px; letter-spacing:.06em; text-transform:uppercase; margin-bottom:5px; }
+  .row label b { color:var(--fg); font-weight:500; text-transform:none; letter-spacing:0; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  .swatches { display:flex; flex-wrap:wrap; gap:6px; }
+  .sw { width:24px; height:24px; border-radius:50%; border:2px solid transparent; cursor:pointer; box-shadow:inset 0 0 0 1px rgba(255,255,255,.15); }
+  .sw.on { border-color:#fff; }
+  .seg { display:flex; gap:4px; }
+  .seg button, .btn { flex:1; background:rgba(255,255,255,.05); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:6px 4px; font:inherit; font-size:12px; cursor:pointer; }
+  .seg button.on { background:rgba(127,178,255,.18); border-color:rgba(127,178,255,.5); }
+  .btn:hover, .seg button:hover { background:rgba(255,255,255,.1); }
+  #hint { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); color:var(--dim); font-size:12px; text-align:center; pointer-events:none; opacity:.85; white-space:nowrap; }
+  #err { position:fixed; inset:0; display:none; align-items:center; justify-content:center; text-align:center; padding:30px; color:#f0b0b0; }
+  @media (max-width:600px){ #hud{ width:auto; right:14px; } #hint{ font-size:11px; } }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+  "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+  "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  <header id="hudHead"><h1>Sentinel <span>Eye</span></h1><span id="badge">…</span></header>
+  <div class="body">
+    <div class="row"><label>Iris <b id="irisName">Blue</b></label><div class="swatches" id="swatches"></div></div>
+    <div class="row"><button class="btn" id="newIris">New iris (every one is unique)</button></div>
+    <div class="row"><label>Light <b id="lightVal">55%</b></label><input type="range" id="light" min="0" max="100" value="55"></div>
+    <div class="row"><label>Pupil <b id="pupilVal">auto</b></label>
+      <div class="seg" id="pupilMode"><button data-v="auto" class="on">Auto</button><button data-v="manual">Manual</button></div>
+      <input type="range" id="pupil" min="0" max="100" value="45" style="margin-top:6px;display:none">
+    </div>
+    <div class="row"><label>Redness <b id="redVal">25%</b></label><input type="range" id="red" min="0" max="100" value="25"></div>
+    <div class="row"><label>Gaze</label>
+      <div class="seg" id="gazeMode"><button data-v="follow" class="on">Follow</button><button data-v="you">At you</button><button data-v="wander">Wander</button></div>
+    </div>
+    <div class="row"><label>Quality</label>
+      <div class="seg" id="quality"><button data-v="lite">Lite</button><button data-v="high">High</button></div>
+    </div>
+  </div>
+</div>
+<div id="hint">Move to guide its gaze · drag to orbit · scroll to zoom · <b>tap / click = penlight flash</b></div>
+<div id="err"></div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import {
+  uniform, vec2, vec3, vec4, float, color, positionLocal, normalLocal, cameraPosition,
+  modelWorldMatrixInverse, normalize, refract, length, mix, smoothstep, clamp, exp, abs, pow,
+  max, min, dot, sin, select, screenUV, pass, mx_noise_float, mx_fractal_noise_float, mx_worley_noise_float
+} from 'three/tsl';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+
+const isMobile = matchMedia('(pointer:coarse)').matches || Math.min(innerWidth, innerHeight) < 600;
+
+// ---------- Renderer ----------
+const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: new URLSearchParams(location.search).has('gl') });
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+document.body.appendChild(renderer.domElement);
+try { await renderer.init(); } catch (e) {
+  const el = document.getElementById('err'); el.style.display = 'flex';
+  el.textContent = 'Could not start the GPU renderer: ' + e.message; throw e;
+}
+const isWebGPU = !!renderer.backend.isWebGPUBackend;
+document.getElementById('badge').textContent = isWebGPU ? 'WebGPU' : 'WebGL2';
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(28, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 0.15, isMobile ? 9.5 : 7.2);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.06;
+controls.minDistance = 2.0; controls.maxDistance = 10; controls.enablePan = false;
+controls.rotateSpeed = 0.6;
+
+// Studio environment (gives the window-shaped catchlights on the wet cornea)
+// Custom dark studio: mostly black, with a few softboxes. Dark surroundings keep the pupil
+// black; the softboxes become crisp, window-shaped catchlights on the cornea.
+function buildStudio() {
+  const s = new THREE.Scene();
+  s.add(new THREE.Mesh(new THREE.SphereGeometry(20, 32, 16),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0x0b0c10), side: THREE.BackSide })));
+  const box = (w, h, col, k, pos) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(k), side: THREE.DoubleSide }));
+    m.position.set(...pos); m.lookAt(0, 0, 0); s.add(m);
+  };
+  box(5.5, 4.0, 0xfff3e6, 9, [6, 7, 9]);       // key softbox, upper right front
+  box(1.2, 7.0, 0xdfe8ff, 5, [-9, 1, 6]);      // strip light, left
+  box(10, 3, 0x8a6a55, 0.9, [0, -9, 5]);       // warm floor bounce
+  box(4, 4, 0x6f8cff, 2.5, [-6, 4, -9]);       // cool rim from behind
+  box(14, 4, 0x2a2e38, 1, [0, 12, 0]);         // ceiling fill
+  return s;
+}
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(buildStudio(), 0.02).texture;
+scene.environmentIntensity = 1.0;
+
+// Background: deep vignette
+scene.backgroundNode = mix(color(0x151a24), color(0x020203),
+  smoothstep(0.15, 0.95, length(screenUV.sub(vec2(0.5, 0.45)).mul(vec2(1.3, 1.0)))));
+
+const key = new THREE.DirectionalLight(0xfff4e8, 2.2); key.position.set(6, 7, 9); scene.add(key);
+const rim = new THREE.DirectionalLight(0x9fb8ff, 0.6); rim.position.set(-3, 1, -2); scene.add(rim);
+const pen = new THREE.PointLight(0xffffff, 0, 20, 2); scene.add(pen);   // penlight flash, rides with the camera
+
+// ---------- Eye geometry ----------
+// Unit eyeball looking down +Z. Inside the limbus the surface bulges into the cornea
+// (a smaller sphere, as in a real eye: 7.8 mm radius vs 12 mm).
+const LIMBUS_R = 0.5, LIMBUS_Z = Math.sqrt(1 - LIMBUS_R * LIMBUS_R);
+const CORNEA_C = 0.3888, CORNEA_R = 0.6912;   // apex at z = 1.08
+const IRIS_Z = 0.80, IRIS_R = 0.49;
+
+function buildEyeGeometry(seg) {
+  const g = new THREE.SphereGeometry(1, seg, Math.round(seg * 0.75));
+  g.rotateX(Math.PI / 2);                   // put a pole on +Z so the cornea is densely meshed
+  const p = g.attributes.position, v = new THREE.Vector3();
+  const smax = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.max(a, b) + h * h * k * 0.25; };
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i).normalize();
+    const dc = v.z * CORNEA_C;
+    const t = dc + Math.sqrt(Math.max(dc * dc - CORNEA_C * CORNEA_C + CORNEA_R * CORNEA_R, 0));
+    const r = v.z > 0 ? smax(1, t, 0.035) : 1;
+    v.multiplyScalar(r); p.setXYZ(i, v.x, v.y, v.z);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+// ---------- Uniforms ----------
+const U = {
+  pupil: uniform(0.2),
+  seed: uniform(new THREE.Vector3(3.1, 7.7, 1.3)),
+  collar: uniform(0.33),
+  crypts: uniform(0.7),
+  redness: uniform(0.25),
+  cOuter: uniform(new THREE.Color()), cInner: uniform(new THREE.Color()),
+  cLight: uniform(new THREE.Color()), cDark: uniform(new THREE.Color()),
+};
+
+const IRISES = {
+  Blue:   ['#5a87b4', '#8f9a74', '#c4daf0', '#1d3048'],
+  Green:  ['#4d7a48', '#a07a34', '#a6c88e', '#1c2e1c'],
+  Hazel:  ['#5d6a3a', '#8e5420', '#bba25e', '#262410'],
+  Brown:  ['#4e2c15', '#2c1407', '#86522a', '#140803'],
+  Grey:   ['#7a8792', '#8d8c80', '#c9d2da', '#353b43'],
+  Amber:  ['#a5621c', '#c98a2a', '#eab85c', '#3e1e06'],
+  Sentinel: ['#4f47a8', '#b07a2e', '#b4a6f2', '#1a1640'],
+};
+function setIris(name) {
+  const [o, i, l, d] = IRISES[name];
+  U.cOuter.value.set(o).convertSRGBToLinear(); U.cInner.value.set(i).convertSRGBToLinear();
+  U.cLight.value.set(l).convertSRGBToLinear(); U.cDark.value.set(d).convertSRGBToLinear();
+  document.getElementById('irisName').textContent = name;
+  document.querySelectorAll('.sw').forEach(s => s.classList.toggle('on', s.dataset.n === name));
+}
+function newIris() {
+  U.seed.value.set(Math.random() * 100, Math.random() * 100, Math.random() * 100);
+  U.collar.value = 0.27 + Math.random() * 0.12;
+  U.crypts.value = 0.35 + Math.random() * 0.65;
+}
+
+// ---------- Eye shader (TSL) ----------
+const P = positionLocal;
+const N = normalize(normalLocal);
+const camLocal = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz;
+const V = normalize(P.sub(camLocal));
+
+// Where the cornea is (inside the limbus, front of the eye)
+const radial = length(P.xy);
+const front = smoothstep(0.55, 0.7, P.z);
+const corneaMask = float(1).sub(smoothstep(LIMBUS_R - 0.03, LIMBUS_R + 0.015, radial)).mul(front);
+
+// Refract the view ray through the cornea (IOR 1.376) and hit the iris plane
+const Vr = refract(V, N, 1 / 1.376);
+const tHit = float(IRIS_Z).sub(P.z).div(min(Vr.z, -0.05));
+const hit = P.add(Vr.mul(tHit));
+const q = hit.xy;
+const r = length(q);
+const cs = q.div(max(r, 1e-4));             // (cos θ, sin θ) – seamless polar coordinates
+const pr = U.pupil;
+const u = clamp(r.sub(pr).div(float(IRIS_R).sub(pr)), 0, 1);   // 0 at pupil edge → 1 at limbus
+const S = U.seed;
+
+// Radial stroma fibres, two scales, gently wavy
+const wav = mx_noise_float(vec3(cs.mul(3.0), u.mul(2.0)).add(S)).mul(0.25);
+const fib1 = mx_fractal_noise_float(vec3(cs.mul(62.0), u.mul(2.6).add(wav)).add(S), 4, 2.0, 0.55);
+const fib2 = mx_fractal_noise_float(vec3(cs.mul(19.0), u.mul(1.4).add(wav)).add(S.yzx), 3, 2.0, 0.5);
+const fibres = smoothstep(0.15, 0.85, fib1.mul(0.7).add(fib2.mul(0.8)).mul(0.5).add(0.5));
+const strands = pow(smoothstep(0.55, 0.95, mx_fractal_noise_float(vec3(cs.mul(34.0), u.mul(1.2).add(wav.mul(2.0))).add(S.zxy), 3, 2.0, 0.5).mul(0.5).add(0.5)), 2.0);
+
+// Collarette: the zig-zag ridge that separates pupillary and ciliary zones
+const zig = mx_noise_float(vec3(cs.mul(7.0), 0.0).add(S.zxy)).mul(0.07);
+const collarDist = u.sub(U.collar.add(zig));
+const collar = exp(collarDist.mul(collarDist).div(-0.0012)).mul(mx_noise_float(vec3(cs.mul(23.0), 5.0).add(S)).mul(0.5).add(0.6));
+
+// Crypts of Fuchs: dark lacunae around the collarette
+const wor = mx_worley_noise_float(vec3(cs.mul(8.5), u.mul(4.5)).add(S), 1.0);
+const cryptBand = smoothstep(0.12, 0.3, u).mul(float(1).sub(smoothstep(0.55, 0.8, u)));
+const crypt = smoothstep(0.42, 0.12, wor).mul(cryptBand).mul(U.crypts);
+
+// Contraction furrows: faint concentric rings in the outer iris
+const furrow = smoothstep(0.55, 0.9, u).mul(
+  pow(abs(sin(u.mul(46.0).add(mx_noise_float(vec3(cs.mul(4.0), 1.0).add(S)).mul(3.0)))), 8.0)).mul(0.5);
+
+let iris = mix(U.cInner, U.cOuter, smoothstep(U.collar.sub(0.06), U.collar.add(0.14), u));
+iris = iris.mul(mix(0.35, 1.2, fibres));
+iris = mix(iris, U.cLight, clamp(strands.mul(0.55).add(collar.mul(0.28)), 0, 1));
+iris = iris.mul(mix(0.55, 1.0, smoothstep(0.0, 0.25, u)));                   // inner zone sits deeper
+iris = mix(iris, U.cDark, crypt.mul(0.85));
+iris = mix(iris, U.cDark, furrow);
+iris = mix(iris, U.cDark.mul(0.5), smoothstep(0.78, 1.0, u).mul(0.95));     // limbal ring
+const ruff = float(1).sub(smoothstep(0.0, 0.045, u)).mul(mx_noise_float(vec3(cs.mul(40.0), 2.0)).mul(0.3).add(0.85));
+iris = mix(iris, color(0x1a0d06), ruff.mul(0.9));                           // pupillary ruff
+const pupilEdge = smoothstep(pr.sub(0.004), pr.add(0.004), r);
+iris = mix(vec3(0.004, 0.004, 0.005), iris, pupilEdge);
+iris = select(r.greaterThan(IRIS_R + 0.01), U.cDark.mul(0.25), iris);       // rays that miss the iris
+
+// Sclera: off-white, conjunctival vessels creeping in from the periphery
+const warp = vec3(mx_noise_float(P.mul(2.0).add(S)), mx_noise_float(P.mul(2.0).add(S.yzx)), 0).mul(0.35);
+const ridge1 = float(1).sub(abs(mx_fractal_noise_float(P.mul(3.2).add(warp).add(S), 5, 2.0, 0.5)));
+const ridge2 = float(1).sub(abs(mx_fractal_noise_float(P.mul(7.5).add(warp.mul(2.0)).add(S.zxy), 4, 2.0, 0.5)));
+const vesselsMain = pow(smoothstep(0.9, 1.0, ridge1), 2.0).mul(smoothstep(-0.1, 0.35, mx_noise_float(P.mul(1.3).add(S.zxy))));
+const vesselsFine = pow(smoothstep(0.93, 1.0, ridge2), 2.0).mul(0.5).mul(smoothstep(0.0, 0.4, mx_noise_float(P.mul(2.1).add(S))));
+const periphery = smoothstep(0.8, 0.2, P.z);
+const vessels = clamp(vesselsMain.add(vesselsFine).mul(periphery).mul(U.redness.mul(1.6).add(0.15)), 0, 1);
+let sclera = mix(color(0xd9d2c6), color(0xc4ac9e), smoothstep(0.6, -0.3, P.z));
+sclera = sclera.mul(mx_fractal_noise_float(P.mul(9.0).add(S), 3, 2.0, 0.5).mul(0.06).add(0.97));
+sclera = mix(sclera, color(0xe9d6cf), U.redness.mul(0.35).mul(periphery));
+sclera = mix(sclera, color(0x8e1f1c), vessels.mul(0.9));
+sclera = mix(sclera, color(0x8f8a88), smoothstep(LIMBUS_R + 0.06, LIMBUS_R, radial).mul(front).mul(0.35)); // limbal shadow
+
+const eyeMat = new THREE.MeshPhysicalNodeMaterial();
+// iris albedo gain: it sits under the cornea and is lit through it
+const limbalHaze = smoothstep(LIMBUS_R - 0.05, LIMBUS_R, radial).mul(corneaMask).mul(0.35);
+eyeMat.colorNode = mix(mix(sclera, iris.mul(1.35), corneaMask), color(0x9aa3ad), limbalHaze);
+eyeMat.roughnessNode = mix(float(0.32), float(0.02), corneaMask);
+eyeMat.metalness = 0;
+eyeMat.ior = 1.376;
+eyeMat.clearcoatNode = float(1).sub(corneaMask);   // tear film over the sclera; the cornea is its own wet layer
+eyeMat.clearcoatRoughness = 0.035;
+eyeMat.specularIntensity = 1.0;
+
+let eyeMesh;
+const eye = new THREE.Group();
+scene.add(eye);
+function rebuildEye(seg) {
+  if (eyeMesh) { eye.remove(eyeMesh); eyeMesh.geometry.dispose(); }
+  eyeMesh = new THREE.Mesh(buildEyeGeometry(seg), eyeMat);
+  eye.add(eyeMesh);
+}
+
+// Optic nerve stub at the back (offset nasally), for anyone who orbits around
+const nerve = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.2, 0.6, 32, 1, true),
+  new THREE.MeshPhysicalNodeMaterial({ color: 0xd9b3a6, roughness: 0.45, clearcoat: 0.6, clearcoatRoughness: 0.2, side: THREE.DoubleSide }));
+nerve.rotation.x = Math.PI / 2; nerve.position.set(0.18, 0.0, -1.18); eye.add(nerve);
+
+// ---------- Post (bloom on speculars, High quality only) ----------
+const pipeline = new THREE.RenderPipeline(renderer);
+const scenePass = pass(scene, camera);
+const sceneColor = scenePass.getTextureNode('output');
+const bloomPass = bloom(sceneColor, 0.22, 0.25, 1.05);
+pipeline.outputNode = sceneColor.add(bloomPass);
+let useBloom = true;
+
+let quality = isMobile ? 'lite' : 'high';
+function setQuality(qv) {
+  quality = qv;
+  renderer.setPixelRatio(qv === 'high' ? Math.min(devicePixelRatio, 2) : Math.min(devicePixelRatio, 1.25));
+  renderer.setSize(innerWidth, innerHeight);
+  rebuildEye(qv === 'high' ? 192 : 96);
+  useBloom = qv === 'high';
+  document.querySelectorAll('#quality button').forEach(b => b.classList.toggle('on', b.dataset.v === qv));
+}
+
+// ---------- Behaviour: pupil (light reflex + hippus) ----------
+const state = {
+  light: 0.55, pupilMode: 'auto', pupilManual: 0.45, flash: 0, gazeMode: 'follow',
+  lastPointerMove: -10, pointer: new THREE.Vector2(0, 0),
+};
+const stimHist = [];                       // [time, stimulus] for the ~200 ms reflex latency
+let pupilR = 0.2;
+function pupilTarget(stim) {               // 2 mm … 8 mm pupil in a 12 mm iris
+  const s = Math.min(Math.max(stim, 0), 1.6) / 1.6;
+  return 0.085 + (0.33 - 0.085) * Math.pow(1 - s, 1.4);
+}
+function updatePupil(t, dt) {
+  const stim = state.light + state.flash * 1.2;
+  stimHist.push([t, stim]);
+  while (stimHist.length > 2 && stimHist[1][0] < t - 0.22) stimHist.shift();
+  const delayed = stimHist[0][1];
+  let target = state.pupilMode === 'auto' ? pupilTarget(delayed) : 0.085 + 0.245 * state.pupilManual;
+  target += Math.sin(t * 2.1) * 0.003 + Math.sin(t * 0.77 + 1.3) * 0.005;   // hippus
+  const tau = target < pupilR ? 0.28 : 1.4;                                 // constrict fast, dilate slow
+  pupilR += (target - pupilR) * (1 - Math.exp(-dt / tau));
+  U.pupil.value = pupilR;
+  document.getElementById('pupilVal').textContent =
+    (state.pupilMode === 'auto' ? 'auto · ' : '') + (pupilR / IRIS_R * 12).toFixed(1) + ' mm';
+}
+
+// ---------- Behaviour: gaze (saccades, pursuit, microsaccades, tremor) ----------
+const gaze = new THREE.Vector3(0, 0, 1), want = new THREE.Vector3(0, 0, 1);
+const FWD = new THREE.Vector3(0, 0, 1), tmp = new THREE.Vector3(), ray = new THREE.Raycaster();
+let saccade = null, nextMicro = 0, wanderAt = 0, wanderDir = new THREE.Vector3(0, 0, 1);
+const micro = new THREE.Vector3();
+const MAX_ANGLE = THREE.MathUtils.degToRad(38);
+
+function clampDir(d) {
+  const a = d.angleTo(FWD);
+  if (a > MAX_ANGLE) { tmp.copy(d).projectOnPlane(FWD).normalize(); d.copy(FWD).multiplyScalar(Math.cos(MAX_ANGLE)).addScaledVector(tmp, Math.sin(MAX_ANGLE)); }
+  return d;
+}
+function computeWant(t) {
+  const idle = t - state.lastPointerMove > 4;
+  const mode = state.gazeMode === 'follow' && idle ? 'wander' : state.gazeMode;
+  if (mode === 'follow') {
+    ray.setFromCamera(state.pointer, camera);
+    tmp.copy(camera.position).addScaledVector(ray.ray.direction, camera.position.length() * 0.55);
+    want.copy(tmp).normalize();
+  } else if (mode === 'you') {
+    want.copy(camera.position).normalize();
+  } else {
+    if (t > wanderAt) {
+      if (Math.random() < 0.3) wanderDir.copy(camera.position).normalize();
+      else wanderDir.set((Math.random() - 0.5) * 1.1, (Math.random() - 0.5) * 0.7, 1).normalize();
+      wanderAt = t + 0.7 + Math.random() * 2.2;
+    }
+    want.copy(wanderDir);
+  }
+  clampDir(want);
+}
+function updateGaze(t, dt) {
+  computeWant(t);
+  const err = gaze.angleTo(want);
+  if (!saccade && err > THREE.MathUtils.degToRad(2.5)) {
+    saccade = { start: t + 0.12 + Math.random() * 0.08, from: gaze.clone(), to: want.clone(),
+                dur: 0.025 + err * 0.12 };       // main-sequence: bigger jumps take a bit longer
+  }
+  if (saccade) {
+    if (t >= saccade.start) {
+      saccade.to.copy(want);
+      const k = Math.min((t - saccade.start) / saccade.dur, 1);
+      const e = 1 - Math.pow(1 - k, 3);
+      gaze.copy(saccade.from).lerp(saccade.to, e).normalize();
+      if (k >= 1) saccade = null;
+    }
+  } else {
+    gaze.lerp(want, 1 - Math.exp(-dt / 0.09)).normalize();   // smooth pursuit / settle
+  }
+  // Fixational eye movements
+  if (t > nextMicro) {
+    micro.set((Math.random() - 0.5), (Math.random() - 0.5), 0).multiplyScalar(0.012);
+    nextMicro = t + 0.4 + Math.random() * 0.9;
+  }
+  tmp.copy(gaze).add(micro);
+  tmp.x += Math.sin(t * 61.0) * 0.0007 + Math.sin(t * 83.0) * 0.0005;   // tremor
+  tmp.y += Math.cos(t * 71.0) * 0.0007;
+  tmp.normalize();
+  eye.quaternion.setFromUnitVectors(FWD, tmp);
+}
+
+// ---------- UI ----------
+const sw = document.getElementById('swatches');
+for (const [name, c] of Object.entries(IRISES)) {
+  const d = document.createElement('div'); d.className = 'sw'; d.dataset.n = name; d.title = name;
+  d.style.background = `radial-gradient(circle, #000 0 22%, ${c[1]} 30%, ${c[0]} 60%, ${c[3]} 80%)`;
+  d.onclick = () => setIris(name); sw.appendChild(d);
+}
+const $ = id => document.getElementById(id);
+$('hudHead').onclick = () => $('hud').classList.toggle('closed');
+$('newIris').onclick = newIris;
+$('light').oninput = e => { state.light = e.target.value / 100; $('lightVal').textContent = e.target.value + '%'; };
+$('red').oninput = e => { U.redness.value = e.target.value / 100; $('redVal').textContent = e.target.value + '%'; };
+$('pupil').oninput = e => { state.pupilManual = e.target.value / 100; };
+function seg(id, fn) {
+  $(id).querySelectorAll('button').forEach(b => b.onclick = () => {
+    $(id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); fn(b.dataset.v);
+  });
+}
+seg('pupilMode', v => { state.pupilMode = v; $('pupil').style.display = v === 'manual' ? 'block' : 'none'; });
+seg('gazeMode', v => { state.gazeMode = v; state.lastPointerMove = performance.now() / 1000; });
+seg('quality', setQuality);
+
+const canvas = renderer.domElement;
+let down = null;
+canvas.addEventListener('pointermove', e => {
+  state.pointer.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  state.lastPointerMove = performance.now() / 1000;
+});
+canvas.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: performance.now() };
+  state.pointer.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  state.lastPointerMove = performance.now() / 1000; });
+canvas.addEventListener('pointerup', e => {
+  if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6 && performance.now() - down.t < 350) state.flash = 1;
+  down = null;
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
+});
+if (isMobile) $('hud').classList.add('closed');
+
+setIris('Blue');
+newIris();
+setQuality(quality);
+
+// ---------- Loop ----------
+const clock = new THREE.Timer();
+let tPrev = 0;
+renderer.setAnimationLoop(() => {
+  clock.update(); const t = clock.getElapsed(), dt = Math.min(t - tPrev, 0.05); tPrev = t;
+  state.flash *= Math.exp(-dt / 0.18);
+  const L = 0.25 + state.light * 1.25;
+  key.intensity = 2.4 * L;
+  scene.environmentIntensity = 1.0 * L;
+  pen.position.copy(camera.position).add(new THREE.Vector3(0.25, 0.1, 0));
+  pen.intensity = state.flash * 60;
+  updatePupil(t, dt);
+  updateGaze(t, dt);
+  controls.update();
+  if (useBloom) pipeline.render(); else renderer.render(scene, camera);
+});
+window.__eye = { U, state, camera, renderer };
+</script>
+</body>
+</html>
